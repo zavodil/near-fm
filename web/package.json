@@ -9,11 +9,13 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@hot-labs/near-connect": "^0.12.0",
+    "@near-js/crypto": "^2.5.1",
+    "@near-js/providers": "^2.5.1",
+    "@near-js/signers": "^2.5.1",
     "@near-js/transactions": "^2.5.1",
-    "@near-wallet-selector/core": "^10.1.4",
-    "@near-wallet-selector/meteor-wallet": "^10.1.4",
-    "@near-wallet-selector/modal-ui": "^10.1.4",
-    "@near-wallet-selector/my-near-wallet": "^10.1.4",
+    "@near-js/types": "^2.5.1",
+    "@near-js/utils": "^2.5.1",
     "@solana/web3.js": "^1.98.4",
     "axios": "^1.13.5",
     "borsh": "^2.0.0",

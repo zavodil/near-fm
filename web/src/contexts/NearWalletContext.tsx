@@ -9,30 +9,91 @@ import React, {
   useRef,
   type ReactNode,
 } from "react";
-import { setupWalletSelector } from "@near-wallet-selector/core";
-import type {
-  WalletSelector,
-  Wallet,
-} from "@near-wallet-selector/core";
-import { setupModal } from "@near-wallet-selector/modal-ui";
-import type { WalletSelectorModal } from "@near-wallet-selector/modal-ui";
-import { setupMyNearWallet } from "@near-wallet-selector/my-near-wallet";
-import { setupMeteorWallet } from "@near-wallet-selector/meteor-wallet";
+import type { NearConnector, NearWalletBase } from "@hot-labs/near-connect";
+import { KeyPair, type KeyPairString } from "@near-js/crypto";
+import { KeyPairSigner } from "@near-js/signers";
+import { JsonRpcProvider } from "@near-js/providers";
+import { actionCreators, createTransaction } from "@near-js/transactions";
+import { baseDecode } from "@near-js/utils";
 
-import { actionCreators } from "@near-js/transactions";
 import { verifyAuth, linkWallet as linkWalletApi } from "@/lib/api";
-
-import "@near-wallet-selector/modal-ui/styles.css";
 
 const CONTRACT_ID =
   process.env.NEXT_PUBLIC_CONTRACT_ID || "near-fm.testnet";
 const NETWORK =
   (process.env.NEXT_PUBLIC_NEAR_NETWORK as "testnet" | "mainnet") || "testnet";
 
+const RPC_URL = NETWORK === "mainnet"
+  ? "https://rpc.mainnet.fastnear.com"
+  : "https://rpc.testnet.fastnear.com";
+
+// Minimum allowance before warning (0.05 NEAR)
+const MIN_ALLOWANCE = BigInt("50000000000000000000000");
+// Allowance of the session key the wallet adds at sign-in (0.25 NEAR), as before.
+const SESSION_KEY_ALLOWANCE = "250000000000000000000000";
+
+// The session key: a function-call key for CONTRACT_ID that this site holds, so
+// zero-deposit calls to the contract (votes, FastFS chunks, ...) need no wallet round
+// trip. The wallet adds it on-chain during sign-in (near-connect addFunctionCallKey).
+const SESSION_KEY_STORAGE = `nearfm_session_key:${NETWORK}`;
+
+type AuthAction = "sign_in" | "link_wallet";
+
+interface SessionKey {
+  accountId: string;
+  keyPair: KeyPair;
+}
+
+function loadSessionKey(): SessionKey | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY_STORAGE);
+    if (!raw) return null;
+    const { accountId, secretKey } = JSON.parse(raw);
+    return { accountId, keyPair: KeyPair.fromString(secretKey as KeyPairString) };
+  } catch {
+    return null;
+  }
+}
+
+function saveSessionKey(accountId: string, keyPair: KeyPair) {
+  localStorage.setItem(SESSION_KEY_STORAGE, JSON.stringify({ accountId, secretKey: keyPair.toString() }));
+}
+
+function clearSessionKey() {
+  localStorage.removeItem(SESSION_KEY_STORAGE);
+}
+
+function authMessage(action: AuthAction) {
+  const nonce = new Uint8Array(32);
+  crypto.getRandomValues(nonce);
+  const message = JSON.stringify({
+    action,
+    domain: "near.fm",
+    version: 1,
+    timestamp: Date.now(),
+  });
+  return { message, nonce, recipient: CONTRACT_ID };
+}
+
+function authPayload(
+  signed: { accountId: string; publicKey: string; signature: string },
+  accId: string,
+  msg: ReturnType<typeof authMessage>,
+) {
+  return {
+    account_id: signed.accountId || accId,
+    public_key: signed.publicKey,
+    signature: signed.signature,
+    message: msg.message,
+    nonce: Array.from(msg.nonce),
+    recipient: msg.recipient,
+  };
+}
+
 interface NearWalletContextType {
-  selector: WalletSelector | null;
+  connector: NearConnector | null;
   accountId: string | null;
-  wallet: Wallet | null;
+  wallet: NearWalletBase | null;
   loading: boolean;
   signInPending: boolean;
   lowAllowance: boolean;
@@ -64,15 +125,8 @@ interface NearWalletContextType {
   }) => Promise<unknown>;
 }
 
-const RPC_URL = NETWORK === "mainnet"
-  ? "https://rpc.mainnet.fastnear.com"
-  : "https://rpc.testnet.fastnear.com";
-
-// Minimum allowance before warning (0.05 NEAR)
-const MIN_ALLOWANCE = BigInt("50000000000000000000000");
-
 const NearWalletContext = createContext<NearWalletContextType>({
-  selector: null,
+  connector: null,
   accountId: null,
   wallet: null,
   loading: true,
@@ -91,280 +145,223 @@ const NearWalletContext = createContext<NearWalletContextType>({
 });
 
 export function NearWalletProvider({ children }: { children: ReactNode }) {
-  const [selector, setSelector] = useState<WalletSelector | null>(null);
-  const [signInModal, setSignInModal] = useState<WalletSelectorModal | null>(null);
+  const [connector, setConnector] = useState<NearConnector | null>(null);
   const [accountId, setAccountId] = useState<string | null>(null);
-  const [wallet, setWallet] = useState<Wallet | null>(null);
+  const [wallet, setWallet] = useState<NearWalletBase | null>(null);
   const [loading, setLoading] = useState(true);
   const [signInPending, setSignInPending] = useState(false);
   const [lowAllowance, setLowAllowance] = useState(false);
   const [keyAllowanceNear, setKeyAllowanceNear] = useState<string | null>(null);
 
-  const pendingAuthRef = useRef(false);
-  const pendingLinkRef = useRef(false);
+  const providerRef = useRef<JsonRpcProvider | null>(null);
+  const lastNonceRef = useRef<bigint>(BigInt(0));
 
-  // Sign NEP-413 message and return the payload for API calls
-  const signNep413 = useCallback(async (w: Wallet, accId: string, action: string = "sign_in") => {
-    if (!w.signMessage) {
-      console.warn("Wallet does not support signMessage (NEP-413)");
-      return null;
-    }
+  const getProvider = () => {
+    if (!providerRef.current) providerRef.current = new JsonRpcProvider({ url: RPC_URL });
+    return providerRef.current;
+  };
 
-    const nonce = new Uint8Array(32);
-    crypto.getRandomValues(nonce);
-
-    const message = JSON.stringify({
-      action,
-      domain: "near.fm",
-      version: 1,
-      timestamp: Date.now(),
-    });
-
-    const signed = await w.signMessage({
-      message,
-      nonce: Buffer.from(nonce),
-      recipient: CONTRACT_ID,
-    });
-
-    if (!signed) return null;
-
-    return {
-      account_id: signed.accountId || accId,
-      public_key: signed.publicKey,
-      signature: signed.signature,
-      message,
-      nonce: Array.from(nonce),
-      recipient: CONTRACT_ID,
-    };
-  }, []);
-
-  const doApiAuth = useCallback(async (w: Wallet, accId: string) => {
-    const payload = await signNep413(w, accId);
-    if (!payload) {
-      // signMessage failed or not supported — user needs to retry via button click
-      setSignInPending(true);
-      return;
-    }
-    await verifyAuth(payload);
-    setSignInPending(false);
-    sessionStorage.removeItem("nearfm_pending_auth");
-    window.dispatchEvent(new Event("nearfm_session_changed"));
-  }, [signNep413]);
-
-  const doLinkWallet = useCallback(async (w: Wallet, accId: string) => {
-    const payload = await signNep413(w, accId, "link_wallet");
-    if (!payload) {
-      setSignInPending(true);
-      return;
-    }
-    await linkWalletApi(payload);
-    window.dispatchEvent(new Event("nearfm_session_changed"));
-  }, [signNep413]);
-
-  // Check if function call access keys have enough allowance.
-  // Uses the key with highest nonce (most recently used by the wallet).
-  // Old depleted keys may remain on-chain after reconnect but won't be used.
+  // Allowance left on our session key, if it is on-chain.
   const checkAllowance = useCallback(async (accId: string) => {
+    const session = loadSessionKey();
+    if (!session || session.accountId !== accId) {
+      setLowAllowance(false);
+      setKeyAllowanceNear(null);
+      return;
+    }
     try {
-      const res = await fetch(RPC_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: "allowance",
-          method: "query",
-          params: {
-            request_type: "view_access_key_list",
-            finality: "final",
-            account_id: accId,
-          },
-        }),
-      });
-      const json = await res.json();
-      if (!json.result?.keys) return;
-
-      let bestAllowance = BigInt(-1);
-      let bestNonce = -1;
-      for (const key of json.result.keys) {
-        const perm = key.access_key.permission;
-        if (perm !== "FullAccess" && perm.FunctionCall?.receiver_id === CONTRACT_ID) {
-          const nonce = key.access_key.nonce || 0;
-          const allowance = BigInt(perm.FunctionCall.allowance);
-          // Pick the key with highest nonce (most recently used/created)
-          if (nonce > bestNonce) {
-            bestNonce = nonce;
-            bestAllowance = allowance;
-          }
-        }
+      const key = await getProvider().viewAccessKey(accId, session.keyPair.getPublicKey());
+      const perm = key.permission as { FunctionCall?: { allowance?: string | null } } | "FullAccess";
+      if (perm === "FullAccess" || !perm.FunctionCall) return;
+      const raw = perm.FunctionCall.allowance;
+      if (raw == null) {
+        setLowAllowance(false);
+        setKeyAllowanceNear(null);
+        return;
       }
-      if (bestAllowance >= BigInt(0)) {
-        setLowAllowance(bestAllowance < MIN_ALLOWANCE);
-        const nearVal = Number(bestAllowance) / 1e24;
-        setKeyAllowanceNear(nearVal < 0.001 ? "<0.001" : nearVal.toFixed(3));
-      }
+      const allowance = BigInt(raw);
+      setLowAllowance(allowance < MIN_ALLOWANCE);
+      const nearVal = Number(allowance) / 1e24;
+      setKeyAllowanceNear(nearVal < 0.001 ? "<0.001" : nearVal.toFixed(3));
     } catch (e) {
-      console.error("Failed to check key allowance:", e);
+      // Key not on-chain (removed in the wallet, or wallet didn't add it): calls fall back to the wallet.
+      console.warn("Session key not found on-chain:", e);
+      setLowAllowance(false);
+      setKeyAllowanceNear(null);
     }
   }, []);
+
+  const applyConnected = useCallback((w: NearWalletBase, accId: string) => {
+    setWallet(w);
+    setAccountId(accId);
+    checkAllowance(accId);
+  }, [checkAllowance]);
 
   useEffect(() => {
+    let cancelled = false;
     const init = async () => {
-      const sel = await setupWalletSelector({
+      // near-connect touches window/IndexedDB on construction: load it on the client only.
+      const { NearConnector } = await import("@hot-labs/near-connect");
+      const conn = new NearConnector({
         network: NETWORK,
-        modules: [
-          setupMyNearWallet(),
-          setupMeteorWallet(),
-        ],
+        footerBranding: null,
       });
 
-      const signMod = setupModal(sel, { contractId: CONTRACT_ID });
-
-      signMod.on("onHide", ({ hideReason }) => {
-        if (hideReason === "user-triggered") {
-          pendingAuthRef.current = false;
-          pendingLinkRef.current = false;
-          sessionStorage.removeItem("nearfm_pending_auth");
-        }
+      conn.on("wallet:signOut", () => {
+        setAccountId(null);
+        setWallet(null);
+        setLowAllowance(false);
+        setKeyAllowanceNear(null);
       });
 
-      setSelector(sel);
-      setSignInModal(signMod);
+      if (cancelled) return;
+      setConnector(conn);
 
-      const state = sel.store.getState();
-      const accounts = state.accounts;
-      if (accounts.length > 0) {
-        const acc = accounts[0];
-        setAccountId(acc.accountId);
-        const w = await sel.wallet();
-        setWallet(w);
-
-        // Check key allowance
-        checkAllowance(acc.accountId);
-
-        // If we returned from MNW redirect with pending auth, try to complete it
-        if (sessionStorage.getItem("nearfm_pending_auth") === "1") {
-          try {
-            await doApiAuth(w, acc.accountId);
-          } catch (e) {
-            console.error("NEAR sign-in failed on init:", e);
-            setSignInPending(true);
-          }
-        }
+      try {
+        const { wallet: w, accounts } = await conn.getConnectedWallet();
+        if (!cancelled && accounts[0]) applyConnected(w, accounts[0].accountId);
+      } catch {
+        // Not connected.
       }
-
-      setLoading(false);
-
-      sel.store.observable.subscribe(async (newState) => {
-        const accounts = newState.accounts;
-        if (accounts.length > 0) {
-          const accId = accounts[0].accountId;
-          setAccountId(accId);
-          try {
-            const w = await sel.wallet();
-            setWallet(w);
-
-            // Re-check allowance on every wallet (re)connect
-            checkAllowance(accId);
-
-            const shouldAuth = pendingAuthRef.current || sessionStorage.getItem("nearfm_pending_auth") === "1";
-            if (shouldAuth) {
-              pendingAuthRef.current = false;
-              try {
-                await doApiAuth(w, accId);
-              } catch (e) {
-                console.error("NEAR sign-in failed:", e);
-                // Popup likely blocked by browser — let user retry via button
-                setSignInPending(true);
-              }
-            } else if (pendingLinkRef.current) {
-              pendingLinkRef.current = false;
-              await doLinkWallet(w, accId);
-            }
-          } catch (e) {
-            console.error("Wallet auth error:", e);
-          }
-        } else {
-          setAccountId(null);
-          setWallet(null);
-        }
-      });
+      if (!cancelled) setLoading(false);
     };
+    init().catch((e) => {
+      console.error("NEAR wallet init failed:", e);
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [applyConnected]);
 
-    init().catch(console.error);
-  }, [doApiAuth, doLinkWallet]);
+  // Pick a wallet and sign in, in one trip to the wallet: the wallet adds our session
+  // key and signs the NEP-413 message for the API (sign-in or wallet link).
+  const connectWith = useCallback(async (action: AuthAction | null): Promise<boolean> => {
+    if (!connector) return false;
+    const keyPair = KeyPair.fromRandom("ed25519");
+    const msg = action ? authMessage(action) : null;
+
+    // With signMessageParams the wallet returns the signed message in this event,
+    // emitted before connect() resolves.
+    let signedDuringConnect: { accountId: string; publicKey: string; signature: string } | null = null;
+    const onSigned = (e: { accounts: Array<{ signedMessage?: { accountId: string; publicKey: string; signature: string } }> }) => {
+      signedDuringConnect = e.accounts[0]?.signedMessage ?? null;
+    };
+    if (msg) connector.on("wallet:signInAndSignMessage", onSigned);
+
+    let w: NearWalletBase;
+    try {
+      w = await connector.connect({
+        addFunctionCallKey: {
+          contractId: CONTRACT_ID,
+          publicKey: keyPair.getPublicKey().toString(),
+          allowMethods: { anyMethod: true },
+          gasAllowance: { kind: "limited", amount: SESSION_KEY_ALLOWANCE },
+        },
+        ...(msg ? { signMessageParams: msg } : {}),
+      });
+    } catch (e) {
+      // User closed the picker or rejected in the wallet.
+      console.warn("NEAR wallet connect cancelled:", e);
+      return false;
+    } finally {
+      if (msg) connector.off("wallet:signInAndSignMessage", onSigned);
+    }
+
+    const accounts = await w.getAccounts().catch(() => []);
+    const accId = accounts[0]?.accountId;
+    if (!accId) return false;
+    saveSessionKey(accId, keyPair);
+    lastNonceRef.current = BigInt(0);
+    applyConnected(w, accId);
+
+    if (!msg) return true;
+    try {
+      const signed = signedDuringConnect
+        ?? await w.signMessage({ ...msg, network: NETWORK, signerId: accId });
+      const payload = authPayload(signed, accId, msg);
+      if (action === "link_wallet") await linkWalletApi(payload);
+      else await verifyAuth(payload);
+      setSignInPending(false);
+      window.dispatchEvent(new Event("nearfm_session_changed"));
+      return true;
+    } catch (e) {
+      console.error("NEAR sign-in failed:", e);
+      setSignInPending(true);
+      return false;
+    }
+  }, [connector, applyConnected]);
+
+  // Sign the API message with an already-connected wallet.
+  const authWithWallet = useCallback(async (w: NearWalletBase, accId: string, action: AuthAction) => {
+    const msg = authMessage(action);
+    const signed = await w.signMessage({ ...msg, network: NETWORK, signerId: accId });
+    const payload = authPayload(signed, accId, msg);
+    if (action === "link_wallet") await linkWalletApi(payload);
+    else await verifyAuth(payload);
+    setSignInPending(false);
+    window.dispatchEvent(new Event("nearfm_session_changed"));
+  }, []);
 
   // Connect wallet without signing in (just wallet connection)
   const connectWallet = useCallback(() => {
-    signInModal?.show();
-  }, [signInModal]);
+    connectWith(null);
+  }, [connectWith]);
 
   // Connect wallet + sign message for API auth (NEAR sign-in flow)
   const connectAndSignIn = useCallback(async () => {
     if (wallet && accountId) {
-      // Wallet already connected — just re-authenticate with API
       try {
-        await doApiAuth(wallet, accountId);
+        await authWithWallet(wallet, accountId, "sign_in");
       } catch (e) {
         console.error("Re-auth with connected wallet failed:", e);
         setSignInPending(true);
       }
       return;
     }
-    pendingAuthRef.current = true;
-    sessionStorage.setItem("nearfm_pending_auth", "1");
-    signInModal?.show();
-  }, [signInModal, wallet, accountId, doApiAuth]);
+    await connectWith("sign_in");
+  }, [wallet, accountId, authWithWallet, connectWith]);
 
   // Complete sign in with already-connected wallet (should be called from user gesture)
   const completeSignIn = useCallback(async (): Promise<boolean> => {
     if (!wallet || !accountId) return false;
     try {
-      await doApiAuth(wallet, accountId);
-      setSignInPending(false);
-      sessionStorage.removeItem("nearfm_pending_auth");
+      await authWithWallet(wallet, accountId, "sign_in");
       return true;
     } catch (e) {
       console.error("Complete sign-in failed:", e);
       return false;
     }
-  }, [wallet, accountId, doApiAuth]);
+  }, [wallet, accountId, authWithWallet]);
 
   // Link NEAR wallet to existing (Google) account
   const linkWallet = useCallback(async (): Promise<boolean> => {
-    if (!wallet || !accountId) {
-      // Need to connect wallet first
-      pendingLinkRef.current = true;
-      signInModal?.show();
-      return false;
-    }
+    if (!wallet || !accountId) return connectWith("link_wallet");
     try {
-      await doLinkWallet(wallet, accountId);
+      await authWithWallet(wallet, accountId, "link_wallet");
       return true;
     } catch (e) {
       console.error("Link wallet failed:", e);
       return false;
     }
-  }, [wallet, accountId, doLinkWallet, signInModal]);
+  }, [wallet, accountId, authWithWallet, connectWith]);
 
   // Disconnect wallet
   const disconnectWallet = useCallback(async () => {
-    if (wallet) {
-      await wallet.signOut();
+    if (connector && wallet) {
+      await connector.disconnect(wallet).catch((e) => console.warn("Wallet sign-out failed:", e));
     }
+    clearSessionKey();
     setAccountId(null);
     setWallet(null);
     setSignInPending(false);
     setLowAllowance(false);
-    sessionStorage.removeItem("nearfm_pending_auth");
-  }, [wallet]);
+    setKeyAllowanceNear(null);
+  }, [connector, wallet]);
 
-  // Reconnect wallet (disconnect + show modal for fresh key)
+  // Reconnect wallet (disconnect + connect again for a fresh session key)
   const reconnectWallet = useCallback(async () => {
     await disconnectWallet();
-    pendingAuthRef.current = true;
-    sessionStorage.setItem("nearfm_pending_auth", "1");
-    signInModal?.show();
-  }, [disconnectWallet, signInModal]);
+    await connectWith("sign_in");
+  }, [disconnectWallet, connectWith]);
 
   // Auto-disconnect wallet when user signs out
   useEffect(() => {
@@ -375,7 +372,55 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("nearfm_signed_out", onSignedOut);
   }, [disconnectWallet]);
 
-  // callFunction — tries the transaction directly
+  // Sign and send with the session key; returns null when it can't be used.
+  const sendWithSessionKey = useCallback(async (params: {
+    contractId: string;
+    method: string;
+    args: Record<string, unknown> | Uint8Array;
+    gas: bigint;
+  }): Promise<string | null> => {
+    const session = loadSessionKey();
+    if (!session || !accountId || session.accountId !== accountId) return null;
+    const provider = getProvider();
+    const publicKey = session.keyPair.getPublicKey();
+
+    let accessKey;
+    try {
+      accessKey = await provider.viewAccessKey(accountId, publicKey);
+    } catch {
+      return null; // not on-chain
+    }
+    const block = await provider.viewBlock({ finality: "final" });
+    const onChain = BigInt(accessKey.nonce);
+    const nonce = (onChain > lastNonceRef.current ? onChain : lastNonceRef.current) + BigInt(1);
+    lastNonceRef.current = nonce;
+
+    const tx = createTransaction(
+      accountId,
+      publicKey,
+      params.contractId,
+      nonce,
+      [actionCreators.functionCall(params.method, params.args, params.gas, BigInt(0))],
+      baseDecode(block.header.hash),
+    );
+    const [, signedTx] = await new KeyPairSigner(session.keyPair).signTransaction(tx);
+    try {
+      const outcome = await provider.sendTransaction(signedTx);
+      return outcome?.transaction?.hash || "";
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      if (msg.includes("NotEnoughAllowance") || msg.includes("does not have enough balance")) {
+        setLowAllowance(true);
+        const err = new Error("Your session key has run out of gas allowance. Please reconnect your wallet.");
+        err.name = "NotEnoughAllowance";
+        throw err;
+      }
+      throw e;
+    }
+  }, [accountId]);
+
+  // callFunction — zero-deposit calls to our contract go through the session key,
+  // everything else through the wallet.
   const callFunction = useCallback(
     async (params: {
       contractId: string;
@@ -384,42 +429,28 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
       gas?: string;
       deposit?: string;
     }) => {
-      if (!wallet) {
+      if (!wallet || !accountId) {
         const err = new Error("Please connect your NEAR wallet to perform transactions");
         err.name = "WalletConnectionRequired";
         throw err;
       }
+      const gas = BigInt(params.gas || "30000000000000");
+      const deposit = BigInt(params.deposit || "0");
 
-      try {
-        const result = await wallet.signAndSendTransaction({
-          receiverId: params.contractId,
-          actions: [
-            actionCreators.functionCall(
-              params.method,
-              params.args instanceof Uint8Array
-                ? params.args
-                : params.args,
-              BigInt(params.gas || "30000000000000"),
-              BigInt(params.deposit || "0"),
-            ),
-          ],
-        });
-
-        const txHash =
-          (result as { transaction?: { hash?: string } })?.transaction?.hash || "";
-        return txHash;
-      } catch (e: any) {
-        const msg = e?.message || e?.toString() || "";
-        if (msg.includes("NotEnoughAllowance") || msg.includes("does not have enough balance")) {
-          setLowAllowance(true);
-          const err = new Error("Your session key has run out of gas allowance. Please reconnect your wallet.");
-          err.name = "NotEnoughAllowance";
-          throw err;
-        }
-        throw e;
+      if (params.contractId === CONTRACT_ID && deposit === BigInt(0)) {
+        const hash = await sendWithSessionKey({ ...params, gas });
+        if (hash !== null) return hash;
       }
+
+      const result = await wallet.signAndSendTransaction({
+        network: NETWORK,
+        signerId: accountId,
+        receiverId: params.contractId,
+        actions: [actionCreators.functionCall(params.method, params.args, gas, deposit)],
+      });
+      return (result as { transaction?: { hash?: string } })?.transaction?.hash || "";
     },
-    [wallet]
+    [wallet, accountId, sendWithSessionKey]
   );
 
   // Batch multiple transactions in a single wallet popup
@@ -431,9 +462,11 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
       gas?: string;
       deposit?: string;
     }>) => {
-      if (!wallet) throw new Error("Please connect your NEAR wallet");
+      if (!wallet || !accountId) throw new Error("Please connect your NEAR wallet");
 
       return await wallet.signAndSendTransactions({
+        network: NETWORK,
+        signerId: accountId,
         transactions: txns.map((tx) => ({
           receiverId: tx.contractId,
           actions: [
@@ -447,7 +480,7 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
         })),
       });
     },
-    [wallet]
+    [wallet, accountId]
   );
 
   const viewMethod = useCallback(
@@ -456,14 +489,9 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
       method: string;
       args: Record<string, unknown>;
     }) => {
-      const rpcUrl =
-        NETWORK === "mainnet"
-          ? "https://rpc.mainnet.fastnear.com"
-          : "https://rpc.testnet.fastnear.com";
-
       const argsBase64 = btoa(JSON.stringify(params.args));
 
-      const res = await fetch(rpcUrl, {
+      const res = await fetch(RPC_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -493,7 +521,7 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
   return (
     <NearWalletContext.Provider
       value={{
-        selector,
+        connector,
         accountId,
         wallet,
         loading,
