@@ -59,7 +59,7 @@ export default function RootLayout({
       <body className={`${inter.variable} font-sans antialiased`}>
         <script dangerouslySetInnerHTML={{ __html: `document.addEventListener('error',function(e){var t=e.target;if(t&&t.tagName==='IMG'){t.style.opacity='0';t.removeAttribute('src')}},true)` }} />
         <Providers>
-          <div className="min-h-screen flex flex-col pb-24">
+          <div className="min-h-screen flex flex-col pb-24 overflow-x-clip">
             <Header />
             <main className="flex-1">{children}</main>
             <Footer />

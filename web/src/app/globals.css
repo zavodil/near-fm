@@ -12,6 +12,9 @@ body {
   background: #030014;
   color: #e2e8f0;
   font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  /* Long unbroken strings (URLs, implicit account ids, tx hashes) wrap instead of
+     widening the page, which made phones zoom the whole site out. */
+  overflow-wrap: break-word;
 }
 
 /* Animated background mesh */
