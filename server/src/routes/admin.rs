@@ -1019,8 +1019,38 @@ fn generate_video_token() -> String {
     format!("{:x}", t)
 }
 
-/// Internal helper: spawn video generation and save to DB when done.
-pub fn spawn_video_generation(db: sqlx::PgPool, uuid: String, audio_url: String, cover_url: Option<String>) {
+/// What generate-video.sh needs to know about a song.
+pub struct VideoSource {
+    pub audio_url: String,
+    pub cover_url: Option<String>,
+    pub title: String,
+    pub artist: String,
+}
+
+pub async fn video_source(db: &sqlx::PgPool, uuid: &str) -> Result<Option<VideoSource>, (StatusCode, String)> {
+    let row: Option<(String, Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT s.audio_url, s.cover_image_url, s.title, COALESCE(u.display_name, u.slug)
+         FROM songs s LEFT JOIN users u ON u.id = s.uploader_id
+         WHERE s.uuid = $1 AND NOT s.is_deleted",
+    )
+    .bind(uuid)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(row.map(|(audio_url, cover_url, title, artist)| VideoSource {
+        audio_url,
+        cover_url,
+        title,
+        artist: artist.unwrap_or_default(),
+    }))
+}
+
+/// Internal helper: spawn video generation and save to DB when done. A song with a
+/// karaoke version gets its lyrics on screen, karaoke style.
+pub fn spawn_video_generation(db: sqlx::PgPool, uuid: String, src: VideoSource) {
+    let VideoSource { audio_url, cover_url, title, artist } = src;
+    let karaoke_json = format!("{}/{}/karaoke.json", crate::routes::karaoke::KARAOKE_DIR, uuid);
+    let karaoke_json = std::path::Path::new(&karaoke_json).exists().then_some(karaoke_json);
     let token = generate_video_token();
     let filename = format!("{}_{}.mp4", uuid, token);
     let output_path = format!("{}/{}", VIDEO_DIR, filename);
@@ -1031,10 +1061,13 @@ pub fn spawn_video_generation(db: sqlx::PgPool, uuid: String, audio_url: String,
         cmd.arg(&audio_url);
         cmd.arg(cover_url.as_deref().unwrap_or(""));
         cmd.arg(&output_path);
+        if let Some(k) = &karaoke_json {
+            cmd.arg(&title).arg(&artist).arg(k);
+        }
         match cmd.output() {
             Ok(output) => {
                 if output.status.success() {
-                    tracing::info!(uuid = %uuid, "Video generated: {}", filename);
+                    tracing::info!(uuid = %uuid, karaoke = karaoke_json.is_some(), "Video generated: {}", filename);
                     // Save to DB in a new runtime context
                     let rt = tokio::runtime::Handle::current();
                     rt.block_on(async {
@@ -1070,20 +1103,11 @@ pub async fn generate_video(
         return Ok(Json(serde_json::json!({ "status": "exists", "url": url })));
     }
 
-    // Fetch song data
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT audio_url, cover_image_url FROM songs WHERE uuid = $1 AND NOT is_deleted",
-    )
-    .bind(&uuid)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let Some((audio_url, cover_url)) = row else {
+    let Some(src) = video_source(&state.db, &uuid).await? else {
         return Err((StatusCode::NOT_FOUND, "Song not found".to_string()));
     };
 
-    spawn_video_generation(state.db.clone(), uuid, audio_url, cover_url);
+    spawn_video_generation(state.db.clone(), uuid, src);
     Ok(Json(serde_json::json!({ "status": "generating" })))
 }
 
@@ -1098,7 +1122,7 @@ pub async fn generate_video_premium(
 
     // Check premium
     let is_premium: bool = sqlx::query_scalar(
-        "SELECT is_premium FROM users WHERE id = $1"
+        "SELECT COALESCE(premium_until > NOW(), FALSE) FROM users WHERE id = $1"
     ).bind(claims.user_id).fetch_one(&state.db).await.unwrap_or(false);
     if !is_premium {
         return Err((StatusCode::FORBIDDEN, "Premium required".to_string()));
@@ -1112,20 +1136,11 @@ pub async fn generate_video_premium(
         return Ok(Json(serde_json::json!({ "status": "exists", "url": url })));
     }
 
-    // Fetch song data
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT audio_url, cover_image_url FROM songs WHERE uuid = $1 AND NOT is_deleted",
-    )
-    .bind(&uuid)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let Some((audio_url, cover_url)) = row else {
+    let Some(src) = video_source(&state.db, &uuid).await? else {
         return Err((StatusCode::NOT_FOUND, "Song not found".to_string()));
     };
 
-    spawn_video_generation(state.db.clone(), uuid, audio_url, cover_url);
+    spawn_video_generation(state.db.clone(), uuid, src);
     Ok(Json(serde_json::json!({ "status": "generating" })))
 }
 

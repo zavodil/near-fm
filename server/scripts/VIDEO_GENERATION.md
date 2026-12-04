@@ -18,6 +18,16 @@ Generates promotional MP4 videos from song audio + cover image, optimized for sh
 | Duration     | Matches audio length       |
 | Typical size | 15-30 MB for a 4-min track |
 
+## Karaoke videos
+
+A song with a karaoke version (`karaoke/<uuid>/karaoke.json`, see `scripts/karaoke/`)
+gets its lyrics on screen instead of the big centred cover: the current line large with
+its words filling in as they are sung, the next line below, countdown dots before a line
+that follows a long gap, and a header (cover thumbnail, KARAOKE, title, artist). Same
+blurred background, a lower equalizer strip, and the song's own audio (with vocals).
+`karaoke-ass.py` turns karaoke.json into the ASS subtitles ffmpeg burns in; the server
+passes title, artist and the karaoke.json path as arguments 4–6 when the file exists.
+
 ## Visual design
 
 - **Background**: cover image scaled to fill frame, heavily blurred + slightly darkened

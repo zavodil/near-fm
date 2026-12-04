@@ -1,9 +1,12 @@
 #!/bin/bash
 # Generate a promotional video for a song (cover + audio + equalizer visualization).
-# Usage: generate-video.sh <audio_url> <cover_url> <output_path> [title]
+# Usage: generate-video.sh <audio_url> <cover_url> <output_path> [title] [artist] [karaoke_json]
 #
 # - Downloads audio and cover to a temp dir
 # - Generates 1280x720 video: blurred background + centered cover + CQT equalizer
+# - With karaoke_json (the song's karaoke version): the lyrics instead of the big
+#   cover, words filling in as they are sung (karaoke-ass.py), over the same
+#   background and equalizer, with the song's own audio
 # - Cleans up temp files on exit
 
 set -euo pipefail
@@ -12,6 +15,8 @@ AUDIO_URL="$1"
 COVER_URL="${2:-}"
 OUTPUT_PATH="$3"
 TITLE="${4:-}"
+ARTIST="${5:-}"
+KARAOKE_JSON="${6:-}"
 
 TMPDIR=$(mktemp -d /tmp/nearfm-video.XXXXXX)
 trap 'rm -rf "$TMPDIR"' EXIT
@@ -49,6 +54,24 @@ FILTER="
   colorkey=black:0.15:0.25[bars];
   [darkened][bars]overlay=0:H-200:shortest=1[out]
 "
+
+if [ -n "$KARAOKE_JSON" ]; then
+  python3 "$(dirname "$0")/karaoke-ass.py" "$KARAOKE_JSON" "$TMPDIR/lyrics.ass" "$TITLE" "$ARTIST"
+  # Blurred, darker cover (text sits on it) + thumbnail for the header + lyrics +
+  # a lower equalizer strip.
+  FILTER="
+    [0:v]format=rgb24,split[a][b];
+    [a]scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,boxblur=28:4,eq=brightness=-0.30:saturation=1.15[bg];
+    [b]scale=72:72[th];
+    [bg][th]overlay=40:36,vignette=PI/5[base];
+    color=c=black@0.35:s=1280x170:d=600[darken];
+    [base][darken]overlay=0:H-170:shortest=1[darkened];
+    [1:a]showcqt=s=1280x720:fps=25:sono_h=0:bar_h=150:bar_v=12:bar_g=5:bar_t=0.85:basefreq=50:endfreq=15000:count=6:fcount=2:axis=0:tc=0.33:attack=0.5:cscheme=0.5|0|1|0|0.8|1,
+    crop=1280:150:0:0,
+    colorkey=black:0.15:0.25[bars];
+    [darkened][bars]overlay=0:H-150:shortest=1,ass=$TMPDIR/lyrics.ass,format=yuv420p[out]
+  "
+fi
 
 # Write to temp file first, then atomically move to final path.
 # This prevents the poller from seeing a partially-written file.
