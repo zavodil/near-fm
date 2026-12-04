@@ -34,3 +34,6 @@ npm-debug.log*
 next-env.d.ts
 video/
 /karaoke/
+
+# Python
+__pycache__/
