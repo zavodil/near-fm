@@ -232,21 +232,16 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true; };
   }, [applyConnected]);
 
-  // Pick a wallet and sign in, in one trip to the wallet: the wallet adds our session
-  // key and signs the NEP-413 message for the API (sign-in or wallet link).
+  // Pick a wallet and sign in: the wallet adds our session key, then signs the
+  // NEP-413 message for the API (sign-in or wallet link).
   const connectWith = useCallback(async (action: AuthAction | null): Promise<boolean> => {
     if (!connector) return false;
     const keyPair = KeyPair.fromRandom("ed25519");
     const msg = action ? authMessage(action) : null;
 
-    // With signMessageParams the wallet returns the signed message in this event,
-    // emitted before connect() resolves.
-    let signedDuringConnect: { accountId: string; publicKey: string; signature: string } | null = null;
-    const onSigned = (e: { accounts: Array<{ signedMessage?: { accountId: string; publicKey: string; signature: string } }> }) => {
-      signedDuringConnect = e.accounts[0]?.signedMessage ?? null;
-    };
-    if (msg) connector.on("wallet:signInAndSignMessage", onSigned);
-
+    // Sign in (adding the session key) and sign the API message as two separate
+    // wallet requests. The combined signInAndSignMessage request hangs in Meteor
+    // after the key is added, so the message never gets signed.
     let w: NearWalletBase;
     try {
       w = await connector.connect({
@@ -256,14 +251,11 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
           allowMethods: { anyMethod: true },
           gasAllowance: { kind: "limited", amount: SESSION_KEY_ALLOWANCE },
         },
-        ...(msg ? { signMessageParams: msg } : {}),
       });
     } catch (e) {
       // User closed the picker or rejected in the wallet.
       console.warn("NEAR wallet connect cancelled:", e);
       return false;
-    } finally {
-      if (msg) connector.off("wallet:signInAndSignMessage", onSigned);
     }
 
     const accounts = await w.getAccounts().catch(() => []);
@@ -275,8 +267,7 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
 
     if (!msg) return true;
     try {
-      const signed = signedDuringConnect
-        ?? await w.signMessage({ ...msg, network: NETWORK, signerId: accId });
+      const signed = await w.signMessage({ ...msg, network: NETWORK, signerId: accId });
       const payload = authPayload(signed, accId, msg);
       if (action === "link_wallet") await linkWalletApi(payload);
       else await verifyAuth(payload);
@@ -407,8 +398,8 @@ export function NearWalletProvider({ children }: { children: ReactNode }) {
     try {
       const outcome = await provider.sendTransaction(signedTx);
       return outcome?.transaction?.hash || "";
-    } catch (e: any) {
-      const msg = e?.message || String(e);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("NotEnoughAllowance") || msg.includes("does not have enough balance")) {
         setLowAllowance(true);
         const err = new Error("Your session key has run out of gas allowance. Please reconnect your wallet.");
