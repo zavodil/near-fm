@@ -3,8 +3,9 @@
 
   karaoke.py --song UUID --out DIR [--api https://api.near.fm]
   karaoke.py --audio-url URL --lyrics-file FILE --out DIR [--language en]
+  karaoke.py --remix --out DIR   (rebuild track.mp3/guide.mp3 from DIR's stems)
 
-Writes DIR/track.mp3 (what karaoke plays), DIR/instrumental.mp3, DIR/vocals.mp3 and,
+Writes DIR/track.mp3 (what karaoke plays), DIR/guide.mp3 (the same with clear vocals), DIR/instrumental.mp3, DIR/vocals.mp3 and,
 last, DIR/karaoke.json, each via a temp file and a rename, so a poller that waits for
 karaoke.json sees complete files.
 
@@ -65,19 +66,42 @@ def separate(audio: str, workdir: str) -> tuple[str, str]:
 # The karaoke track: the instrumental plus the vocals at 10%, muffled (low-passed, with a
 # short echo) so words are hard to make out. Many AI mixes duck the music under the
 # voice, and a fully removed voice leaves audible holes; this hum fills them.
-TRACK_FILTER = (
-    "[1:a]lowpass=f=1200,lowpass=f=1200,aecho=0.8:0.7:60|120:0.35|0.25,volume=0.10[v];"
-    "[0:a][v]amix=inputs=2:normalize=0,alimiter=limit=0.95"
+MUFFLED = "lowpass=f=1200,lowpass=f=1200,aecho=0.8:0.7:60|120:0.35|0.25,volume=0.10"
+TRACK_FILTER = f"[1:a]{MUFFLED}[v];[0:a][v]amix=inputs=2:normalize=0,alimiter=limit=0.95"
+# The "guide vocals" variant: the same track plus the clear vocals at 40%. A separate,
+# pre-mixed file (the player swaps between the two) rather than a second player kept in
+# step with the first: two players drift apart by tens of ms and that is heard.
+GUIDE_FILTER = (
+    f"[1:a]asplit=2[a][b];[a]{MUFFLED}[v];[b]volume=0.40[d];"
+    "[0:a][v][d]amix=inputs=3:normalize=0,alimiter=limit=0.95"
 )
 
 
-def make_track(inst: str, vocals: str, out: str) -> str:
+def mix(inst: str, vocals: str, graph: str, out: str) -> str:
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", inst, "-i", vocals, "-filter_complex", TRACK_FILTER,
+        ["ffmpeg", "-v", "error", "-y", "-i", inst, "-i", vocals, "-filter_complex", graph,
          "-c:a", "libmp3lame", "-b:a", "192k", out],
         check=True,
     )
     return out
+
+
+def remix(out_dir: str) -> int:
+    """Rebuild track.mp3 and guide.mp3 of an existing karaoke version from its stems."""
+    path = os.path.join(out_dir, "karaoke.json")
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    inst, vocals = (os.path.join(out_dir, doc[k]) for k in ("instrumental", "vocals"))
+    with tempfile.TemporaryDirectory(prefix="nearfm-karaoke.") as tmp:
+        place(mix(inst, vocals, TRACK_FILTER, os.path.join(tmp, "t.mp3")), out_dir, "track.mp3")
+        place(mix(inst, vocals, GUIDE_FILTER, os.path.join(tmp, "g.mp3")), out_dir, "guide.mp3")
+    doc["track"], doc["guide"] = "track.mp3", "guide.mp3"
+    tmp_json = os.path.join(out_dir, ".karaoke.json.tmp")
+    with open(tmp_json, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=1)
+    os.replace(tmp_json, path)
+    log(f"remixed {out_dir}")
+    return 0
 
 
 def align(vocals: str, text: str, language: str) -> list[tuple[str, float, float]]:
@@ -110,7 +134,10 @@ def main() -> int:
     ap.add_argument("--lyrics-file")
     ap.add_argument("--language", help="ISO code, e.g. en (default: the song's, else en)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--remix", action="store_true", help="only rebuild track.mp3/guide.mp3 in --out")
     args = ap.parse_args()
+    if args.remix:
+        return remix(args.out)
 
     song = {}
     if args.song:
@@ -141,7 +168,8 @@ def main() -> int:
         log(f"downloaded {os.path.getsize(audio) // 1024} KiB, {len(lines)} lyric lines, language={language}")
 
         vocals, inst = separate(audio, tmp)
-        track = make_track(inst, vocals, os.path.join(tmp, "track.mp3"))
+        track = mix(inst, vocals, TRACK_FILTER, os.path.join(tmp, "track.mp3"))
+        guide = mix(inst, vocals, GUIDE_FILTER, os.path.join(tmp, "guide.mp3"))
         log(f"separated in {time.time() - t0:.0f}s")
 
         t1 = time.time()
@@ -158,6 +186,7 @@ def main() -> int:
             "language": language,
             "duration": duration_of(inst),
             "track": "track.mp3",
+            "guide": "guide.mp3",
             "instrumental": "instrumental.mp3",
             "vocals": "vocals.mp3",
             "models": {"separation": DEMUCS_MODEL, "alignment": f"stable-ts/whisper-{WHISPER_MODEL}"},
@@ -165,6 +194,7 @@ def main() -> int:
         })
 
         place(track, args.out, "track.mp3")
+        place(guide, args.out, "guide.mp3")
         place(inst, args.out, "instrumental.mp3")
         place(vocals, args.out, "vocals.mp3")
         json_tmp = os.path.join(args.out, ".karaoke.json.tmp")
