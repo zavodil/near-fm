@@ -33,6 +33,19 @@ const LEAD = 0.25;
 // A gap this long between lines shows a countdown to the next one instead of the old line.
 const GAP = 3;
 
+// Where singing stopped, per song, so reopening continues from there.
+const posKey = (uuid: string) => `nearfm_karaoke_pos:${uuid}`;
+function loadPos(uuid: string): number {
+  try { return Number(localStorage.getItem(posKey(uuid))) || 0; } catch { return 0; }
+}
+function savePos(uuid: string, t: number, duration: number) {
+  try {
+    // Near the end counts as finished: next time starts from the top.
+    if (t < 3 || (duration && t > duration - 5)) localStorage.removeItem(posKey(uuid));
+    else localStorage.setItem(posKey(uuid), t.toFixed(1));
+  } catch { /* storage unavailable */ }
+}
+
 function fmt(t: number) {
   const s = Math.max(0, Math.floor(t));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -81,7 +94,14 @@ export function KaraokeMode({
   cover?: string | null;
   onClose: () => void;
 }) {
-  const { pause: pauseMainPlayer } = useAudioPlayer();
+  const { pause: pauseMainPlayer, currentSong: mainSong, currentTime: mainTime } = useAudioPlayer();
+  // Start where singing last stopped; else where the main player was in this song.
+  const [startAt] = useState(() => {
+    const saved = loadPos(uuid);
+    if (saved > 0) return saved;
+    return mainSong?.uuid === uuid && mainTime > 3 ? mainTime : 0;
+  });
+  const [resumedFrom, setResumedFrom] = useState(startAt);
   const audioRef = useRef<HTMLAudioElement>(null);
   const guideRef = useRef<HTMLAudioElement>(null);
   const [t, setT] = useState(0);
@@ -133,6 +153,16 @@ export function KaraokeMode({
       lock?.release().catch(() => {});
     };
   }, [pauseMainPlayer]);
+
+  // Remember the position: every few seconds while playing, and on close.
+  useEffect(() => {
+    const a = audioRef.current;
+    const id = setInterval(() => { if (a && !a.paused) savePos(uuid, a.currentTime, a.duration); }, 5000);
+    return () => {
+      clearInterval(id);
+      if (a) savePos(uuid, a.currentTime, a.duration);
+    };
+  }, [uuid]);
 
   // Start right away; browsers that want a fresh tap get a big play button.
   useEffect(() => {
@@ -200,10 +230,14 @@ export function KaraokeMode({
         src={`${base(uuid)}${doc.instrumental}`}
         preload="auto"
         onPlay={() => { setPlaying(true); syncGuide(); }}
-        onPause={() => { setPlaying(false); syncGuide(); }}
-        onEnded={() => setPlaying(false)}
+        onPause={() => { setPlaying(false); syncGuide(); const a = audioRef.current; if (a) savePos(uuid, a.currentTime, a.duration); }}
+        onEnded={() => { setPlaying(false); savePos(uuid, 0, 0); }}
         onSeeked={() => { setT(audioRef.current?.currentTime ?? 0); syncGuide(); }}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || doc.duration)}
+        onLoadedMetadata={(e) => {
+          const a = e.currentTarget;
+          setDuration(a.duration || doc.duration);
+          if (startAt > 0 && a.currentTime < 1) { a.currentTime = startAt; setT(startAt); }
+        }}
       />
       {doc.vocals && <audio ref={guideRef} src={`${base(uuid)}${doc.vocals}`} preload="auto" muted />}
 
@@ -268,6 +302,16 @@ export function KaraokeMode({
 
       {/* Controls */}
       <div className="relative px-4 sm:px-8 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3">
+        {resumedFrom > 0 && t >= resumedFrom - 1 && t < resumedFrom + 15 && (
+          <div className="mb-2 flex justify-center">
+            <button
+              onClick={() => { setResumedFrom(0); seek(0); }}
+              className="px-3 py-1.5 rounded-full text-xs bg-white/10 border border-white/10 text-white/80 hover:bg-white/20"
+            >
+              Continuing from {fmt(resumedFrom)} · Start over
+            </button>
+          </div>
+        )}
         <input
           type="range"
           min={0}
