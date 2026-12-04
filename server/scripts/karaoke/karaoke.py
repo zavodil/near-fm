@@ -9,8 +9,9 @@ Writes DIR/track.mp3 (what karaoke plays), DIR/guide.mp3 (the same with clear vo
 last, DIR/karaoke.json, each via a temp file and a rename, so a poller that waits for
 karaoke.json sees complete files.
 
-Steps: download -> Demucs (two stems: vocals / no_vocals) -> track.mp3 -> align the
-song's own lyrics to the vocals stem with stable-ts (Whisper) -> karaoke.json.
+Steps: download -> Demucs (two stems: vocals / no_vocals) -> track.mp3 -> transcribe the
+vocals (Whisper) to find lines sung more often than written -> align the song's own
+lyrics, repeats included, to the vocals with stable-ts -> karaoke.json.
 """
 
 import argparse
@@ -24,7 +25,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
-from lyrics import alignment_text, build_doc, map_timings, parse_lyrics
+from lyrics import alignment_text, build_doc, expand, map_timings, drop_repeat_at, parse_lyrics, squeezed, stretched_lines, sung_order
 
 UA = "near-fm-karaoke/1"
 DEMUCS_MODEL = os.environ.get("DEMUCS_MODEL", "htdemucs")
@@ -104,10 +105,21 @@ def remix(out_dir: str) -> int:
     return 0
 
 
-def align(vocals: str, text: str, language: str) -> list[tuple[str, float, float]]:
-    import stable_whisper  # heavy: import only when aligning
+def load_whisper():
+    import stable_whisper  # heavy: import only when needed
 
-    model = stable_whisper.load_model(WHISPER_MODEL, device="cpu", download_root=WHISPER_DIR)
+    return stable_whisper.load_model(WHISPER_MODEL, device="cpu", download_root=WHISPER_DIR)
+
+
+def transcribe(model, vocals: str, language: str) -> list[str]:
+    """What is actually sung, word by word (rough: used only to find repeated lines)."""
+    # temperature=0: no random retries, so the same song always gives the same result.
+    result = model.transcribe(vocals, language=language, condition_on_previous_text=False,
+                              temperature=0, verbose=None)
+    return [w.word for w in result.all_words()]
+
+
+def align(model, vocals: str, text: str, language: str) -> list[tuple[str, float, float]]:
     result = model.align(vocals, text, language=language, original_split=True)
     return [(w.word, float(w.start), float(w.end)) for w in result.all_words()]
 
@@ -173,10 +185,28 @@ def main() -> int:
         log(f"separated in {time.time() - t0:.0f}s")
 
         t1 = time.time()
-        aligned = align(vocals, alignment_text(lines), language)
-        log(f"aligned {len(aligned)} words in {time.time() - t1:.0f}s")
+        model = load_whisper()
+        heard = transcribe(model, vocals, language)
+        order, structure = sung_order(lines, heard)
+        log(f"heard {len(heard)} words in {time.time() - t1:.0f}s; {structure}")
 
-        timings = map_timings(lines, aligned)
+        t1 = time.time()
+        written = lines
+        # A repeat the aligner had to cram in is wrong: drop that pass and align again.
+        for _ in range(8):
+            lines = expand(written, order)
+            timings = map_timings(lines, align(model, vocals, alignment_text(lines), language))
+            bad = squeezed(written, order, timings) if timings and len(order) > len(written) else []
+            if not bad:
+                break
+            log(f"dropping a repeat: {lines[bad[0]].text[:40]!r} got {timings[bad[0]][-1][1] - timings[bad[0]][0][0]:.2f}s")
+            order = drop_repeat_at(order, bad[0])
+        else:  # still crammed after every retry: the lyrics as written
+            order = list(range(len(written)))
+            lines = written
+            timings = map_timings(lines, align(model, vocals, alignment_text(lines), language))
+        structure = {**structure, "repeats": len(order) - len(written)}
+        log(f"aligned {len(lines)} lines in {time.time() - t1:.0f}s")
         if timings is None:
             log("ERROR: alignment returned no words")
             return 1
@@ -189,9 +219,15 @@ def main() -> int:
             "guide": "guide.mp3",
             "instrumental": "instrumental.mp3",
             "vocals": "vocals.mp3",
+            "structure": structure,
             "models": {"separation": DEMUCS_MODEL, "alignment": f"stable-ts/whisper-{WHISPER_MODEL}"},
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         })
+
+        review = stretched_lines(doc)
+        if review:
+            doc["review"] = review
+            log("WARNING: check these lines' timing: " + "; ".join(review))
 
         place(track, args.out, "track.mp3")
         place(guide, args.out, "guide.mp3")

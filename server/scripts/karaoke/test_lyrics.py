@@ -2,7 +2,7 @@
 
 import unittest
 
-from lyrics import alignment_text, build_doc, map_timings, parse_lyrics
+from lyrics import alignment_text, build_doc, map_timings, parse_lyrics, drop_repeat_at, repeat_passes, squeezed, stretched_lines, sung_order
 
 RAW = """[Verse 1]
 I sold some of my ICP
@@ -34,6 +34,93 @@ class ParseTests(unittest.TestCase):
     def test_alignment_text_one_line_per_lyric_line(self):
         lines = parse_lyrics("a b\n[X]\nc")
         self.assertEqual(alignment_text(lines), "a b\nc")
+
+
+SONG = """[Verse]
+the sun is going down on the river
+we walk along the water all night
+
+[Chorus]
+hold the line
+we never let it go
+
+[Verse 2]
+morning light is breaking through the window
+"""
+
+
+def heard(*texts):
+    return " ".join(texts).split()
+
+
+class SungOrderTests(unittest.TestCase):
+    def test_stanzas(self):
+        self.assertEqual([l.stanza for l in parse_lyrics(SONG)], [0, 0, 1, 1, 2])
+
+    def test_sung_as_written(self):
+        lines = parse_lyrics(SONG)
+        order, stats = sung_order(lines, heard(*(l.text for l in lines)))
+        self.assertEqual(order, [0, 1, 2, 3, 4])
+        self.assertEqual(stats["repeats"], 0)
+
+    def test_chorus_sung_twice(self):
+        lines = parse_lyrics(SONG)
+        order, stats = sung_order(lines, heard(
+            "the sun is going down on the river", "we walk along the water all night",
+            "hold the line", "we never let it go", "hold the line", "we never let it go",
+            "morning light is breaking through the window"))
+        self.assertEqual(order, [0, 1, 2, 3, 2, 3, 4])
+        self.assertEqual(stats["repeats"], 2)
+
+    def test_repeat_completes_the_stanza(self):
+        # The first time through, the transcript caught only the chorus's first line.
+        lines = parse_lyrics(SONG)
+        order, _ = sung_order(lines, heard(
+            "the sun is going down on the river", "we walk along the water all night",
+            "hold the line", "hold the line", "we never let it go",
+            "morning light is breaking through the window"))
+        self.assertEqual(order, [0, 1, 2, 3, 2, 3, 4])
+
+    def test_unheard_lines_stay_and_mishearings_add_nothing(self):
+        lines = parse_lyrics(SONG)
+        order, _ = sung_order(lines, heard("the sun is going down on the liver", "yeah yeah",
+                                           "morning light is breaking through the window"))
+        self.assertEqual(order, [0, 1, 2, 3, 4])
+
+    def test_words_doubled_inside_a_line_are_not_a_repeat(self):
+        lines = parse_lyrics(SONG)
+        order, _ = sung_order(lines, heard(
+            "the sun is going down on the river", "we walk along the water all night",
+            "hold hold the line the line", "we never let it go go go",
+            "morning light is breaking through the window"))
+        self.assertEqual(order, [0, 1, 2, 3, 4])
+
+    def test_no_transcript(self):
+        lines = parse_lyrics(SONG)
+        self.assertEqual(sung_order(lines, [])[0], [0, 1, 2, 3, 4])
+
+    def test_squeezed(self):
+        lines = parse_lyrics(SONG)  # line 2 "hold the line": 3 words, needs 0.45 s
+        order = [0, 1, 2, 3, 2, 3, 4]
+        ok = [[(0, 1)], [(1, 2)], [(2, 3)], [(3, 4)], [(4, 5)], [(5, 6)], [(6, 7)]]
+        self.assertEqual(squeezed(lines, order, ok), [])
+        bad = list(ok)
+        bad[4] = [(4.0, 4.2)]
+        self.assertEqual(squeezed(lines, order, bad), [4])
+
+    def test_repeat_passes_and_dropping_one(self):
+        order = [0, 1, 2, 3, 2, 3, 2, 3, 4]
+        self.assertEqual(repeat_passes(order), [(4, 6), (6, 8)])
+        self.assertEqual(drop_repeat_at(order, 6), [0, 1, 2, 3, 2, 3, 4])
+        self.assertEqual(drop_repeat_at(order, 2), [0, 1, 2, 3, 2, 3, 4])  # first time: next pass goes
+        self.assertEqual(drop_repeat_at([0, 1, 2], 1), [0, 1, 2])
+
+    def test_stretched_lines(self):
+        doc = {"lines": [
+            {"text": "a b c", "start": 1.0, "end": 3.0, "words": [0, 0, 0]},
+            {"text": "late line", "start": 57.5, "end": 73.2, "words": [0, 0]},
+        ]}
+        self.assertEqual(len(stretched_lines(doc)), 1)
 
 
 class MapTests(unittest.TestCase):

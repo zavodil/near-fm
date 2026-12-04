@@ -6,6 +6,7 @@ No third-party imports, so the unit tests run anywhere (python3 -m unittest).
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 # "[Chorus]", "[Verse 1]" (whole line or at the start of a line) name a section.
 TAG_RE = re.compile(r"\[([^\]]*)\]")
@@ -24,6 +25,7 @@ class Line:
     text: str
     section: str | None
     words: list[str]
+    stanza: int = 0  # blank lines and section tags start a new one
 
 
 def _strip_directions(text: str) -> str:
@@ -34,18 +36,24 @@ def parse_lyrics(raw: str) -> list[Line]:
     """Singable lines, in order, each with its section and its words (split on spaces)."""
     lines: list[Line] = []
     section: str | None = None
+    stanza, broke = 0, False
     for raw_line in (raw or "").replace("\r\n", "\n").split("\n"):
         stripped = raw_line.strip()
         lead = TAG_RE.match(stripped)
         if lead:
             section = lead.group(1).strip() or None
+        if lead or not stripped:
+            broke = True
         text = TAG_RE.sub("", stripped)
         text = _strip_directions(text)
         text = re.sub(r"[*_#`]", "", text)
         text = re.sub(r"\s+", " ", text).strip()
         if not re.search(r"\w", text):
             continue
-        lines.append(Line(text=text, section=section, words=text.split(" ")))
+        if broke and lines:
+            stanza += 1
+        broke = False
+        lines.append(Line(text=text, section=section, words=text.split(" "), stanza=stanza))
     return lines
 
 
@@ -114,6 +122,192 @@ def map_timings(lines: list[Line], aligned: list[tuple[str, float, float]]):
         result.append(out_flat[idx: idx + len(line.words)])
         idx += len(line.words)
     return result
+
+
+# Scores of the sung-order search, in characters of normalized text.
+UNHEARD_LINE = 2.0      # a lyric line the transcript has no match for
+STRAY_CHAR = 0.25       # per transcript character matched to no line (ad-libs, mishearings)
+REPEAT = 12.0           # each jump back to an earlier line (a block sung again)
+MIN_REPEAT_MATCH = 0.8  # the first line sung again must match what was heard this well
+
+
+def _line_score(line: str, heard: str) -> tuple[float, float]:
+    """(score, ratio) of a lyric line against a span of the transcript: positive when
+    they are more alike than not."""
+    ratio = SequenceMatcher(None, line, heard, autojunk=False).ratio()
+    return (ratio - 0.5) * (len(line) + len(heard)), ratio
+
+
+def sung_order(lines: list[Line], heard: list[str]) -> tuple[list[int], dict]:
+    """The order the lyric lines are actually sung in, from a transcript of the vocals.
+
+    Songs often sing a block more times than the lyrics write it (a chorus twice in a
+    row). Aligning the written lyrics to such a song makes every line after the repeat
+    late. A segmental dynamic program matches lines to spans of the transcript's words:
+    moving on to a later line is free (lines in between count as unheard), going back to
+    an earlier one costs REPEAT. Only those repeats are added; every written line stays,
+    in order, heard or not: a transcript of sung vocals misses too much to drop anything.
+
+    Returns (indices into lines, with repeats inserted; stats).
+    """
+    n_lines = len(lines)
+    identity = list(range(n_lines))
+    words = [w for w in (_norm(h) for h in heard) if w]
+    texts = [_norm(l.text) for l in lines]
+    if not words or not n_lines:
+        return identity, {"repeats": 0, "heard_words": len(words)}
+    n = len(words)
+    NEG = float("-inf")
+    # dp[t][i]: best score with words[:t] consumed and line i-1 emitted last (i = 0: none).
+    dp = [[NEG] * (n_lines + 1) for _ in range(n + 1)]
+    back: list[list[tuple | None]] = [[None] * (n_lines + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    spans = [(max(1, len(l.words) // 2), len(l.words) * 3 // 2 + 2) for l in lines]
+    for a in range(n + 1):
+        row = dp[a]
+        if a < n:  # a stray transcript word
+            cost = STRAY_CHAR * len(words[a])
+            for i in range(n_lines + 1):
+                if row[i] != NEG and row[i] - cost > dp[a + 1][i]:
+                    dp[a + 1][i] = row[i] - cost
+                    back[a + 1][i] = ("stray", a, i)
+        if a == n:
+            break
+        # Best predecessor for emitting line j (state j+1) at a:
+        #   forward from state i <= j: row[i] - UNHEARD_LINE * (j - (i))  (lines i..j-1 unheard)
+        #   back from state i > j+1 (line i-1 >= j... i.e. i-1 >= j): row[i] - REPEAT
+        pre = [(NEG, -1)] * (n_lines + 1)   # max over i <= k of row[i] + UNHEARD_LINE * i
+        best = (NEG, -1)
+        for i in range(n_lines + 1):
+            if row[i] != NEG and row[i] + UNHEARD_LINE * i > best[0]:
+                best = (row[i] + UNHEARD_LINE * i, i)
+            pre[i] = best
+        suf = [(NEG, -1)] * (n_lines + 2)   # max over i >= k of row[i]
+        best = (NEG, -1)
+        for i in range(n_lines, -1, -1):
+            if row[i] > best[0]:
+                best = (row[i], i)
+            suf[i] = best
+        for j in range(n_lines):
+            fwd = pre[j][0] - UNHEARD_LINE * j if pre[j][1] >= 0 else NEG
+            rep = suf[j + 1][0] - REPEAT if suf[j + 1][1] >= 0 else NEG
+            start, src = (fwd, pre[j][1]) if fwd >= rep else (rep, suf[j + 1][1])
+            if start == NEG:
+                continue
+            lo, hi = spans[j]
+            for k in range(lo, min(hi, n - a) + 1):
+                score, ratio = _line_score(texts[j], "".join(words[a:a + k]))
+                if src >= j + 1 and ratio < MIN_REPEAT_MATCH:
+                    continue  # a repeat has to be clearly heard
+                total = start + score
+                if total > dp[a + k][j + 1]:
+                    dp[a + k][j + 1] = total
+                    back[a + k][j + 1] = ("line", a, src, ratio)
+
+    # Best end state: lines after the last emitted one are unheard.
+    end = max(range(n_lines + 1), key=lambda i: dp[n][i] - UNHEARD_LINE * (n_lines - i))
+    emitted: list[tuple[int, float]] = []
+    t, i = n, end
+    while t > 0 or i > 0:
+        step = back[t][i]
+        if step is None:
+            break
+        if step[0] == "stray":
+            t = step[1]
+        else:
+            emitted.append((i - 1, step[3]))
+            t, i = step[1], step[2]
+    emitted.reverse()
+
+    # Passes through the lyrics: a new one starts at every jump back.
+    passes: list[list[int]] = [[]]
+    cur = -1
+    for line, _ in emitted:
+        if line <= cur:
+            passes.append([])
+        passes[-1].append(line)
+        cur = line
+    order: list[int] = []
+    cur = -1
+    for p, run in enumerate(passes):
+        last = run[-1]
+        # A block is sung again whole: when the next pass starts inside this line's
+        # stanza, this pass went to the stanza's end, whatever the transcript caught.
+        if p + 1 < len(passes):
+            nxt = passes[p + 1][0]
+            if lines[nxt].stanza == lines[last].stanza:
+                while last + 1 < n_lines and lines[last + 1].stanza == lines[last].stanza:
+                    last += 1
+        start = run[0] if p else 0
+        if p and order and run[0] > order[-1]:
+            start = order[-1] + 1
+        order.extend(range(start, last + 1))
+        cur = last
+    order.extend(range(cur + 1, n_lines))
+    matched = sum(1 for _, r in emitted if r >= 0.6)
+    return order, {
+        "repeats": len(order) - n_lines,
+        "heard_words": n,
+        "lines_heard": round(min(1.0, matched / n_lines), 2),
+    }
+
+
+def expand(lines: list[Line], order: list[int]) -> list[Line]:
+    return [lines[i] for i in order]
+
+
+MIN_SECONDS_PER_WORD = 0.15  # faster than anyone sings: the aligner had no room for it
+
+
+def repeat_passes(order: list[int]) -> list[tuple[int, int]]:
+    """(start, end) positions in order of each repeated pass: from a jump back up to the
+    first line not sung before it."""
+    out, top, p = [], -1, 0
+    while p < len(order):
+        if p and order[p] <= order[p - 1]:
+            start = p
+            p += 1
+            while p < len(order) and order[p] <= top and order[p] > order[p - 1]:
+                p += 1
+            out.append((start, p))
+            continue
+        top = max(top, order[p])
+        p += 1
+    return out
+
+
+def squeezed(lines: list[Line], order: list[int], timings) -> list[int]:
+    """Positions in order of repeated lines that the aligner crammed into too little
+    time: that repeat was a mishearing (words doubled inside a line, say)."""
+    repeated = {i for i in order if order.count(i) > 1}
+    out = []
+    for pos, (i, times) in enumerate(zip(order, timings)):
+        if i in repeated and times and times[-1][1] - times[0][0] < MIN_SECONDS_PER_WORD * len(lines[i].words):
+            out.append(pos)
+    return out
+
+
+def drop_repeat_at(order: list[int], pos: int) -> list[int]:
+    """order without the repeated pass that holds pos (or, when pos is a line's first
+    time, without the next pass that sings that line again)."""
+    passes = repeat_passes(order)
+    for start, end in passes:
+        if start <= pos < end:
+            return order[:start] + order[end:]
+    for start, end in passes:
+        if start > pos and order[pos] in order[start:end]:
+            return order[:start] + order[end:]
+    return order[:passes[-1][0]] + order[passes[-1][1]:] if passes else order
+
+
+def stretched_lines(doc: dict) -> list[str]:
+    """Lines whose timing looks wrong: far longer than their words take to sing."""
+    out = []
+    for line in doc.get("lines", []):
+        dur = line["end"] - line["start"]
+        if dur > max(8.0, 1.2 * len(line["words"])):
+            out.append(f'{line["start"]:.1f}s "{line["text"][:40]}" lasts {dur:.1f}s')
+    return out
 
 
 def build_doc(lines: list[Line], timings, meta: dict) -> dict:
