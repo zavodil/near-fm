@@ -9,7 +9,8 @@ export interface KaraokeLine { text: string; section: string | null; start: numb
 export interface KaraokeDoc {
   version: number;
   duration: number;
-  instrumental: string;
+  track?: string;        // what karaoke plays: instrumental + faint muffled vocals
+  instrumental: string;  // fully vocal-free stem (older docs have only this)
   vocals?: string;
   lines: KaraokeLine[];
 }
@@ -227,7 +228,7 @@ export function KaraokeMode({
 
       <audio
         ref={audioRef}
-        src={`${base(uuid)}${doc.instrumental}`}
+        src={`${base(uuid)}${doc.track ?? doc.instrumental}`}
         preload="auto"
         onPlay={() => { setPlaying(true); syncGuide(); }}
         onPause={() => { setPlaying(false); syncGuide(); const a = audioRef.current; if (a) savePos(uuid, a.currentTime, a.duration); }}
@@ -266,16 +267,10 @@ export function KaraokeMode({
                 <span key={n} className={`w-3.5 h-3.5 rounded-full transition-colors ${countdown <= n ? "bg-purple-400" : "bg-white/15"}`} />
               ))}
             </div>
-            {next.section && <div className="text-xs uppercase tracking-[0.25em] text-cyan-300/70">{next.section}</div>}
             <p className="text-3xl sm:text-5xl md:text-6xl font-bold leading-tight text-white/90 max-w-5xl">{next.text}</p>
-            {lines[idx + 2] && <p className="text-xl sm:text-3xl text-white/35 max-w-4xl">{lines[idx + 2].text}</p>}
           </>
         ) : current ? (
           <>
-            {lines[idx - 1] && <p className="text-lg sm:text-2xl text-white/25 max-w-4xl">{lines[idx - 1].text}</p>}
-            {current.section && current.section !== lines[idx - 1]?.section && (
-              <div className="text-xs uppercase tracking-[0.25em] text-cyan-300/70">{current.section}</div>
-            )}
             <SungLine
               key={idx}
               line={current}
@@ -283,7 +278,6 @@ export function KaraokeMode({
               className="text-3xl sm:text-5xl md:text-6xl font-bold leading-tight max-w-5xl drop-shadow-[0_2px_12px_rgba(168,85,247,0.35)]"
             />
             {next && <p className="text-xl sm:text-3xl text-white/45 max-w-4xl">{next.text}</p>}
-            {lines[idx + 2] && <p className="text-lg sm:text-2xl text-white/20 max-w-4xl">{lines[idx + 2].text}</p>}
           </>
         ) : (
           <p className="text-2xl sm:text-4xl text-white/60">♪</p>

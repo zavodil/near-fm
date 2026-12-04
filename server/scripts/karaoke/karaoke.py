@@ -4,11 +4,12 @@
   karaoke.py --song UUID --out DIR [--api https://api.near.fm]
   karaoke.py --audio-url URL --lyrics-file FILE --out DIR [--language en]
 
-Writes DIR/instrumental.mp3, DIR/vocals.mp3 and, last, DIR/karaoke.json, each via a
-temp file and a rename, so a poller that waits for karaoke.json sees complete files.
+Writes DIR/track.mp3 (what karaoke plays), DIR/instrumental.mp3, DIR/vocals.mp3 and,
+last, DIR/karaoke.json, each via a temp file and a rename, so a poller that waits for
+karaoke.json sees complete files.
 
-Steps: download -> Demucs (two stems: vocals / no_vocals) -> align the song's own
-lyrics to the vocals stem with stable-ts (Whisper) -> karaoke.json.
+Steps: download -> Demucs (two stems: vocals / no_vocals) -> track.mp3 -> align the
+song's own lyrics to the vocals stem with stable-ts (Whisper) -> karaoke.json.
 """
 
 import argparse
@@ -59,6 +60,24 @@ def separate(audio: str, workdir: str) -> tuple[str, str]:
         if not os.path.getsize(p):
             raise RuntimeError(f"Demucs produced an empty {p}")
     return vocals, inst
+
+
+# The karaoke track: the instrumental plus the vocals at 10%, muffled (low-passed, with a
+# short echo) so words are hard to make out. Many AI mixes duck the music under the
+# voice, and a fully removed voice leaves audible holes; this hum fills them.
+TRACK_FILTER = (
+    "[1:a]lowpass=f=1200,lowpass=f=1200,aecho=0.8:0.7:60|120:0.35|0.25,volume=0.10[v];"
+    "[0:a][v]amix=inputs=2:normalize=0,alimiter=limit=0.95"
+)
+
+
+def make_track(inst: str, vocals: str, out: str) -> str:
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", inst, "-i", vocals, "-filter_complex", TRACK_FILTER,
+         "-c:a", "libmp3lame", "-b:a", "192k", out],
+        check=True,
+    )
+    return out
 
 
 def align(vocals: str, text: str, language: str) -> list[tuple[str, float, float]]:
@@ -122,6 +141,7 @@ def main() -> int:
         log(f"downloaded {os.path.getsize(audio) // 1024} KiB, {len(lines)} lyric lines, language={language}")
 
         vocals, inst = separate(audio, tmp)
+        track = make_track(inst, vocals, os.path.join(tmp, "track.mp3"))
         log(f"separated in {time.time() - t0:.0f}s")
 
         t1 = time.time()
@@ -137,12 +157,14 @@ def main() -> int:
             "song_uuid": args.song,
             "language": language,
             "duration": duration_of(inst),
+            "track": "track.mp3",
             "instrumental": "instrumental.mp3",
             "vocals": "vocals.mp3",
             "models": {"separation": DEMUCS_MODEL, "alignment": f"stable-ts/whisper-{WHISPER_MODEL}"},
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         })
 
+        place(track, args.out, "track.mp3")
         place(inst, args.out, "instrumental.mp3")
         place(vocals, args.out, "vocals.mp3")
         json_tmp = os.path.join(args.out, ".karaoke.json.tmp")
