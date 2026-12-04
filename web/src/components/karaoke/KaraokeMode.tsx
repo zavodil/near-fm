@@ -14,6 +14,7 @@ export interface KaraokeDoc {
   guide?: string;        // the same track with clear vocals at 40% (swapped in, never layered)
   vocals?: string;
   lines: KaraokeLine[];
+  created_at?: string;
 }
 
 const base = (uuid: string) => `/karaoke/${uuid}/`;
@@ -219,7 +220,8 @@ export function KaraokeMode({
 
       <audio
         ref={audioRef}
-        src={`${base(uuid)}${guide && doc.guide ? doc.guide : (doc.track ?? doc.instrumental)}`}
+        // ?v=: a rebuilt karaoke version reuses the file names; the CDN caches audio for a day.
+        src={`${base(uuid)}${guide && doc.guide ? doc.guide : (doc.track ?? doc.instrumental)}?v=${encodeURIComponent(doc.created_at ?? "")}`}
         preload="auto"
         onPlay={() => setPlaying(true)}
         onPause={() => {
