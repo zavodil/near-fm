@@ -128,7 +128,7 @@ export function KaraokeMode({
   const current = idx >= 0 ? lines[idx] : null;
   const next = lines[idx + 1] ?? null;
   // Intro, or a long instrumental gap after the current line finished.
-  const waiting = !!next && (idx < 0 || (t > (current?.end ?? 0) + 1 && next.start - t > 0.5 && next.start - (current?.end ?? 0) > GAP));
+  const waiting = !!next && (idx < 0 || (t > (current?.end ?? 0) + 1 && next.start - t > LEAD && next.start - (current?.end ?? 0) > GAP));
   const countdown = next ? Math.max(0, next.start - t) : 0;
 
   // Leaving the page's player and the page itself alone while singing.
@@ -260,28 +260,36 @@ export function KaraokeMode({
 
       {/* Lyrics */}
       <div className="relative flex-1 flex flex-col items-center justify-center px-5 sm:px-10 text-center gap-5 overflow-hidden" onClick={togglePlay}>
-        {waiting && next ? (
-          <>
-            <div className="flex gap-3" aria-label={`Next line in ${Math.ceil(countdown)} seconds`}>
-              {[3, 2, 1].map((n) => (
-                <span key={n} className={`w-3.5 h-3.5 rounded-full transition-colors ${countdown <= n ? "bg-purple-400" : "bg-white/15"}`} />
-              ))}
+        {(() => {
+          // One fixed layout for the countdown and for singing: the big line is the line
+          // being (or about to be) sung, the small one the line after it. The countdown
+          // dots float above the big line, so nothing moves when they disappear.
+          const bigIdx = waiting ? idx + 1 : idx;
+          const big = lines[bigIdx];
+          if (!big) return <p className="text-2xl sm:text-4xl text-white/60">♪</p>;
+          const small = lines[bigIdx + 1];
+          return (
+            <div className="relative flex flex-col items-center gap-5">
+              {waiting && (
+                <div
+                  className="absolute bottom-full left-1/2 -translate-x-1/2 mb-6 flex gap-3"
+                  aria-label={`Next line in ${Math.ceil(countdown)} seconds`}
+                >
+                  {[3, 2, 1].map((n) => (
+                    <span key={n} className={`w-3.5 h-3.5 rounded-full transition-colors ${countdown <= n ? "bg-purple-400" : "bg-white/15"}`} />
+                  ))}
+                </div>
+              )}
+              <SungLine
+                key={bigIdx}
+                line={big}
+                t={t}
+                className="text-3xl sm:text-5xl md:text-6xl font-bold leading-tight max-w-5xl drop-shadow-[0_2px_12px_rgba(168,85,247,0.35)]"
+              />
+              <p className="text-xl sm:text-3xl text-white/45 max-w-4xl">{small ? small.text : "\u00A0"}</p>
             </div>
-            <p className="text-3xl sm:text-5xl md:text-6xl font-bold leading-tight text-white/90 max-w-5xl">{next.text}</p>
-          </>
-        ) : current ? (
-          <>
-            <SungLine
-              key={idx}
-              line={current}
-              t={t}
-              className="text-3xl sm:text-5xl md:text-6xl font-bold leading-tight max-w-5xl drop-shadow-[0_2px_12px_rgba(168,85,247,0.35)]"
-            />
-            {next && <p className="text-xl sm:text-3xl text-white/45 max-w-4xl">{next.text}</p>}
-          </>
-        ) : (
-          <p className="text-2xl sm:text-4xl text-white/60">♪</p>
-        )}
+          );
+        })()}
 
         {needsTap && (
           <button
@@ -331,16 +339,25 @@ export function KaraokeMode({
           </button>
           <button onClick={() => seek(t + 10)} aria-label="Forward 10 seconds" className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold">+10</button>
         </div>
-        {doc.vocals && (
-          <div className="mt-3 flex justify-center">
+        <div className="mt-3 flex justify-center gap-2">
+          <button
+            onClick={() => { setResumedFrom(0); seek(0); if (audioRef.current?.paused) togglePlay(); }}
+            className="px-3 py-1.5 rounded-full text-xs border bg-white/5 border-white/10 text-white/70 hover:bg-white/10 flex items-center gap-1.5"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v6h6M4.5 15a8 8 0 101.9-8.3L4 10" />
+            </svg>
+            Start over
+          </button>
+          {doc.vocals && (
             <button
               onClick={() => setGuide((g) => !g)}
               className={`px-3 py-1.5 rounded-full text-xs border transition ${guide ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200" : "bg-white/5 border-white/10 text-white/60"}`}
             >
               {guide ? "Guide vocals: on" : "Guide vocals: off"}
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
