@@ -494,6 +494,17 @@ pub async fn update_song(
         return Err((StatusCode::FORBIDDEN, "Not authorized to edit this song".to_string()));
     }
 
+    // Lyrics are frozen once the song has a karaoke version (or one is queued): its word
+    // timings were made from them. Re-sending the same lyrics (the edit form does) is fine.
+    if let Some(new_lyrics) = req.lyrics.as_deref() {
+        let norm = |s: &str| s.replace("\r\n", "\n").trim().to_string();
+        let changed = norm(new_lyrics) != norm(song.lyrics.as_deref().unwrap_or(""));
+        if changed && super::karaoke::karaoke_exists_or_pending(&uuid) {
+            return Err((StatusCode::CONFLICT,
+                "Lyrics can't be changed: this song has a karaoke version".to_string()));
+        }
+    }
+
     sqlx::query(
         r#"UPDATE songs SET
             title = COALESCE($1, title),

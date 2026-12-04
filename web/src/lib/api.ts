@@ -745,6 +745,19 @@ export async function getAdminTips(): Promise<AdminTip[]> {
   return fetchApi("/api/admin/tips");
 }
 
+// ── Karaoke ──
+
+export type KaraokeJobStatus = "none" | "queued" | "processing" | "ready" | "failed";
+
+export async function getKaraokeStatus(uuid: string): Promise<{ status: KaraokeJobStatus; error?: string }> {
+  return fetchApi(`/api/songs/${uuid}/karaoke`);
+}
+
+/** Premium/admin: queue a karaoke version of the song. */
+export async function requestKaraoke(uuid: string): Promise<{ status: KaraokeJobStatus; error?: string }> {
+  return fetchApi(`/api/songs/${uuid}/karaoke`, { method: "POST" });
+}
+
 // ── Video ──
 
 export async function getVideoStatus(uuid: string): Promise<{ exists: boolean; url: string | null }> {

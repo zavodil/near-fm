@@ -1,0 +1,154 @@
+//! Karaoke versions of songs: an instrumental track and word-timed lyrics, made by the
+//! karaoke-worker service (server/scripts/karaoke) and served by nginx at /karaoke/.
+//!
+//! Files in KARAOKE_DIR/<uuid>/ are the queue and the state:
+//!   request.json  queued (written here, removed by the worker when it finishes)
+//!   status.json   {"state": "processing"|"failed", "error"?} (written by the worker)
+//!   karaoke.json  ready (written last by the worker)
+
+use axum::{
+    extract::{Path, State},
+    http::{Extensions, StatusCode},
+    Json,
+};
+use serde::Serialize;
+
+use crate::auth::jwt::require_auth;
+use crate::AppState;
+
+pub const KARAOKE_DIR: &str = "/app/karaoke";
+/// Owner of the files the worker writes (the checkout's user on the host).
+const WORKER_UID: u32 = 1000;
+const WORKER_GID: u32 = 1000;
+/// Longer songs would tie the worker up for too long.
+const MAX_DURATION_SECONDS: i32 = 600;
+
+#[derive(Serialize)]
+pub struct KaraokeStatus {
+    /// "none" | "queued" | "processing" | "ready" | "failed"
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn valid_uuid(uuid: &str) -> bool {
+    uuid.len() == 36
+        && uuid.chars().enumerate().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() && !c.is_ascii_uppercase() }
+        })
+}
+
+fn song_dir(uuid: &str) -> std::path::PathBuf {
+    std::path::Path::new(KARAOKE_DIR).join(uuid)
+}
+
+/// Whether the song has a karaoke version, or one queued: its lyrics are then frozen,
+/// since the word timings were made from them.
+pub fn karaoke_exists_or_pending(uuid: &str) -> bool {
+    if !valid_uuid(uuid) {
+        return false;
+    }
+    let dir = song_dir(uuid);
+    dir.join("karaoke.json").exists() || dir.join("request.json").exists()
+}
+
+pub fn karaoke_state(uuid: &str) -> KaraokeStatus {
+    let dir = song_dir(uuid);
+    if dir.join("karaoke.json").exists() {
+        return KaraokeStatus { status: "ready", error: None };
+    }
+    if let Ok(raw) = std::fs::read_to_string(dir.join("status.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+            match v.get("state").and_then(|s| s.as_str()) {
+                Some("processing") => return KaraokeStatus { status: "processing", error: None },
+                Some("failed") if !dir.join("request.json").exists() => {
+                    return KaraokeStatus { status: "failed", error }
+                }
+                _ => {}
+            }
+        }
+    }
+    if dir.join("request.json").exists() {
+        return KaraokeStatus { status: "queued", error: None };
+    }
+    KaraokeStatus { status: "none", error: None }
+}
+
+/// GET /api/songs/:uuid/karaoke — public.
+pub async fn karaoke_status(Path(uuid): Path<String>) -> Result<Json<KaraokeStatus>, (StatusCode, String)> {
+    if !valid_uuid(&uuid) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid song id".to_string()));
+    }
+    Ok(Json(karaoke_state(&uuid)))
+}
+
+/// POST /api/songs/:uuid/karaoke — premium users and admins queue a karaoke version.
+pub async fn request_karaoke(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Path(uuid): Path<String>,
+) -> Result<Json<KaraokeStatus>, (StatusCode, String)> {
+    let claims = require_auth(&extensions).map_err(|s| (s, "Sign in to make a karaoke version".to_string()))?;
+    if !valid_uuid(&uuid) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid song id".to_string()));
+    }
+
+    if !claims.is_admin {
+        let is_premium: bool = sqlx::query_scalar(
+            "SELECT COALESCE(premium_until > NOW(), FALSE) FROM users WHERE id = $1",
+        )
+        .bind(claims.user_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .unwrap_or(false);
+        if !is_premium {
+            return Err((StatusCode::FORBIDDEN, "Karaoke versions are a Premium feature".to_string()));
+        }
+    }
+
+    let row: Option<(Option<String>, String, Option<i32>)> = sqlx::query_as(
+        "SELECT lyrics, audio_url, audio_duration_seconds FROM songs WHERE uuid = $1 AND NOT is_deleted",
+    )
+    .bind(&uuid)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some((lyrics, audio_url, duration)) = row else {
+        return Err((StatusCode::NOT_FOUND, "Song not found".to_string()));
+    };
+    if lyrics.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "This song has no lyrics to sing".to_string()));
+    }
+    if audio_url.is_empty() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "This song has no audio".to_string()));
+    }
+    if duration.unwrap_or(0) > MAX_DURATION_SECONDS {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "Songs over 10 minutes can't be made into karaoke".to_string()));
+    }
+
+    let current = karaoke_state(&uuid);
+    if matches!(current.status, "ready" | "queued" | "processing") {
+        return Ok(Json(current));
+    }
+
+    // Queue it ("none", or a retry after "failed").
+    let dir = song_dir(&uuid);
+    let io = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not queue karaoke: {}", e));
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let _ = std::os::unix::fs::chown(&dir, Some(WORKER_UID), Some(WORKER_GID));
+    let _ = std::fs::remove_file(dir.join("status.json"));
+    let request = serde_json::json!({
+        "song_uuid": uuid,
+        "requested_by": claims.user_id,
+        "requested_at": chrono::Utc::now().to_rfc3339(),
+    });
+    let tmp = dir.join(".request.json.tmp");
+    std::fs::write(&tmp, request.to_string()).map_err(io)?;
+    let _ = std::os::unix::fs::chown(&tmp, Some(WORKER_UID), Some(WORKER_GID));
+    std::fs::rename(&tmp, dir.join("request.json")).map_err(io)?;
+
+    tracing::info!(%uuid, user_id = claims.user_id, "Karaoke version queued");
+    Ok(Json(KaraokeStatus { status: "queued", error: None }))
+}

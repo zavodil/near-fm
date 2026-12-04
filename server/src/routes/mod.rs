@@ -14,6 +14,7 @@ pub mod auth;
 pub mod coins;
 pub mod comments;
 pub mod credits;
+pub mod karaoke;
 pub mod outlayer;
 pub mod playlists;
 pub mod premium;

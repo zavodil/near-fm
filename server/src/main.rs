@@ -371,6 +371,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/songs/:uuid/video", get(routes::admin::video_status))
         .route("/api/songs/:uuid/video/generate", post(routes::admin::generate_video_premium))
         .route("/api/admin/songs/:uuid/video", post(routes::admin::generate_video).delete(routes::admin::delete_video))
+        // Karaoke versions (made by the karaoke-worker service)
+        .route("/api/songs/:uuid/karaoke", get(routes::karaoke::karaoke_status).post(routes::karaoke::request_karaoke))
         // Global middleware
         .layer(middleware::from_fn_with_state(
             state.clone(),

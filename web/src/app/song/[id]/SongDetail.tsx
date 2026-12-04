@@ -8,6 +8,7 @@ import { GenrePicker } from "@/components/song/GenrePicker";
 import type { Comment } from "@/lib/api";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
 import { KaraokeMode, fetchKaraoke, type KaraokeDoc } from "@/components/karaoke/KaraokeMode";
+import { getKaraokeStatus, requestKaraoke, type KaraokeJobStatus } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNearWallet } from "@/contexts/NearWalletContext";
 import { getRadioPlaylist } from "@/lib/api";
@@ -63,6 +64,9 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
   const [karaokeOpenFor, setKaraokeOpenFor] = useState<string | null>(null);
   const karaoke = karaokeFor?.uuid === activeUuid ? karaokeFor.doc : null;
   const karaokeOpen = karaokeOpenFor === activeUuid;
+  // Making a karaoke version (Premium): the job's state for this song.
+  const [karaokeJobFor, setKaraokeJobFor] = useState<{ uuid: string; status: KaraokeJobStatus; error?: string } | null>(null);
+  const karaokeJob = karaokeJobFor?.uuid === activeUuid ? karaokeJobFor : null;
   const { currentSong, isPlaying, togglePlay, playMode, setPlayMode, next, previous, startRadio, queue } = useAudioPlayer();
   const { user, isAuthenticated, promptSignIn } = useAuth();
   const { accountId, callFunction } = useNearWallet();
@@ -85,6 +89,43 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
     fetchKaraoke(activeUuid).then((doc) => { if (!cancelled) setKaraokeFor({ uuid: activeUuid, doc }); });
     return () => { cancelled = true; };
   }, [activeUuid]);
+
+  // Premium users: without karaoke data, ask whether a version is being made.
+  const canMakeKaraoke = !!(user?.is_premium || user?.is_admin);
+  const karaokeChecked = karaokeFor?.uuid === activeUuid;
+  useEffect(() => {
+    if (!canMakeKaraoke || !karaokeChecked || karaoke) return;
+    let cancelled = false;
+    getKaraokeStatus(activeUuid)
+      .then((r) => { if (!cancelled) setKaraokeJobFor({ uuid: activeUuid, ...r }); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [canMakeKaraoke, karaokeChecked, karaoke, activeUuid]);
+
+  // While a version is being made, check every 5s; load it when ready.
+  const karaokeBusy = karaokeJob?.status === "queued" || karaokeJob?.status === "processing";
+  useEffect(() => {
+    if (!karaokeBusy) return;
+    const uuid = activeUuid;
+    const id = setInterval(() => {
+      getKaraokeStatus(uuid).then((r) => {
+        setKaraokeJobFor({ uuid, ...r });
+        if (r.status === "ready") fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc }));
+      }).catch(() => {});
+    }, 5000);
+    return () => clearInterval(id);
+  }, [karaokeBusy, activeUuid]);
+
+  const makeKaraoke = () => {
+    const uuid = activeUuid;
+    setKaraokeJobFor({ uuid, status: "queued" });
+    requestKaraoke(uuid)
+      .then((r) => {
+        setKaraokeJobFor({ uuid, ...r });
+        if (r.status === "ready") fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc }));
+      })
+      .catch((e) => setKaraokeJobFor({ uuid, status: "failed", error: e instanceof Error ? e.message : String(e) }));
+  };
 
   useEffect(() => {
     if (currentSong && currentSong.uuid === activeUuid) {
@@ -684,6 +725,27 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
                     </svg>
                     Karaoke
                   </button>
+                )}
+
+                {/* Make a karaoke version (Premium) */}
+                {!karaoke && karaokeChecked && canMakeKaraoke && !!song.lyrics?.trim() && (
+                  karaokeBusy ? (
+                    <span className="px-3 py-1.5 text-sm rounded-xl flex items-center gap-2 bg-purple-500/10 border border-purple-400/20 text-purple-200">
+                      <span className="w-3.5 h-3.5 rounded-full border-2 border-purple-300/30 border-t-purple-300 animate-spin" />
+                      Making karaoke… ~2 min
+                    </span>
+                  ) : (
+                    <button
+                      onClick={makeKaraoke}
+                      title={karaokeJob?.status === "failed" ? karaokeJob.error : "Make a karaoke version of this song"}
+                      className="btn-ghost px-3 py-1.5 text-sm rounded-xl flex items-center gap-1.5"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                      </svg>
+                      {karaokeJob?.status === "failed" ? "Karaoke failed — retry" : "Make karaoke"}
+                    </button>
+                  )
                 )}
 
                 {/* Report */}

@@ -24,5 +24,5 @@ RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')" \
     && chmod -R a+rX /models
 
 WORKDIR /app
-COPY lyrics.py karaoke.py test_lyrics.py ./
+COPY lyrics.py karaoke.py worker.py test_lyrics.py ./
 ENTRYPOINT ["python", "/app/karaoke.py"]

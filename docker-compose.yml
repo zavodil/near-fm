@@ -74,6 +74,24 @@ services:
       PORT: "8477"
     volumes:
       - ./video:/app/video
+      - ./karaoke:/app/karaoke
+
+  # Makes karaoke versions queued by the server (server/scripts/karaoke/worker.py):
+  # one song at a time, CPU-capped so the site stays responsive.
+  karaoke-worker:
+    restart: unless-stopped
+    build: ./server/scripts/karaoke
+    image: near-fm-karaoke
+    entrypoint: ["python", "/app/worker.py"]
+    user: "1000:1000"
+    cpus: 6
+    environment:
+      KARAOKE_ROOT: /karaoke
+      KARAOKE_API: http://server:8477
+    volumes:
+      - ./karaoke:/karaoke
+    depends_on:
+      - server
 
   web:
     restart: unless-stopped
