@@ -330,6 +330,12 @@ def drop_repeat_at(order: list[int], pos: int) -> list[int]:
     return order[:passes[-1][0]] + order[passes[-1][1]:] if passes else order
 
 
+def crammed(lines: list[Line], timings) -> list[int]:
+    """Lines the aligner squeezed into less time than anyone sings them in."""
+    return [i for i, (line, times) in enumerate(zip(lines, timings))
+            if times and times[-1][1] - times[0][0] < MIN_SECONDS_PER_WORD * len(line.words)]
+
+
 def stretched_lines(doc: dict) -> list[str]:
     """Lines whose timing looks wrong: far longer than their words take to sing."""
     out = []
@@ -397,11 +403,14 @@ def split_long_lines(lines: list[Line], timings, max_words: int = 12):
             for k in range(start + 5, start + max_words + 1):
                 if len(words) - k < 4:
                     break
-                score = times[k][0] - times[k - 1][1]
+                # A capital is where a line of the original lyrics began; a pause can
+                # also be the aligner's noise, so it counts for less.
+                score = min(0.6, times[k][0] - times[k - 1][1])
                 if words[k][:1].isupper():
-                    score += 0.25
+                    score += 1.0
                 if words[k - 1][-1:] in ",.;:!?…—":
-                    score += 0.2
+                    score += 0.4
+                score -= 0.03 * abs((k - start) - 8)  # pieces of about 8 words read best
                 if score > best_score:
                     best_k, best_score = k, score
             chunk = words[start:best_k]

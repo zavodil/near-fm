@@ -26,7 +26,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from lyrics import (alignment_text, build_doc, drop_repeat_at, expand, leading_headers, map_timings,
-                    parse_lyrics, split_long_lines, squeezed, stretched_lines, sung_order)
+                    crammed, parse_lyrics, split_long_lines, squeezed, stretched_lines, sung_order)
 
 UA = "near-fm-karaoke/1"
 MAX_DOWNLOAD = 100 * 1024 * 1024  # audio URLs come from users
@@ -126,9 +126,26 @@ def transcribe(model, vocals: str, language: str) -> list[str]:
     return [w.word for w in result.all_words()]
 
 
-def align(model, vocals: str, text: str, language: str) -> list[tuple[str, float, float]]:
-    result = model.align(vocals, text, language=language, original_split=True)
+def align(model, vocals: str, text: str, language: str, **opts) -> list[tuple[str, float, float]]:
+    result = model.align(vocals, text, language=language, original_split=True, **opts)
     return [(w.word, float(w.start), float(w.end)) for w in result.all_words()]
+
+
+def align_lines(model, vocals: str, lines, language: str):
+    """Word timings for the lines. stable-ts's silence suppression sometimes packs the
+    lines of a quiet intro into a fraction of a second; when lines come out crammed,
+    align again without it and keep whichever result has fewer."""
+    text = alignment_text(lines)
+    timings = map_timings(lines, align(model, vocals, text, language))
+    if timings is None:
+        return None
+    bad = crammed(lines, timings)
+    if bad:
+        retry = map_timings(lines, align(model, vocals, text, language, suppress_silence=False))
+        if retry is not None and len(crammed(lines, retry)) < len(bad):
+            log(f"crammed lines {len(bad)} -> {len(crammed(lines, retry))} without silence suppression")
+            return retry
+    return timings
 
 
 def duration_of(path: str) -> float:
@@ -211,7 +228,7 @@ def main() -> int:
         # A repeat the aligner had to cram in is wrong: drop that pass and align again.
         for _ in range(8):
             lines = expand(written, order)
-            timings = map_timings(lines, align(model, vocals, alignment_text(lines), language))
+            timings = align_lines(model, vocals, lines, language)
             bad = squeezed(written, order, timings) if timings and len(order) > len(written) else []
             if not bad:
                 break
@@ -220,7 +237,7 @@ def main() -> int:
         else:  # still crammed after every retry: the lyrics as written
             order = list(range(len(written)))
             lines = written
-            timings = map_timings(lines, align(model, vocals, alignment_text(lines), language))
+            timings = align_lines(model, vocals, lines, language)
         structure = {**structure, "repeats": len(order) - len(written)}
         log(f"aligned {len(lines)} lines in {time.time() - t1:.0f}s")
         if timings is None:
