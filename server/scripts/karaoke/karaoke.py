@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from lyrics import alignment_text, build_doc, expand, map_timings, drop_repeat_at, parse_lyrics, squeezed, stretched_lines, sung_order
 
 UA = "near-fm-karaoke/1"
+MAX_DOWNLOAD = 100 * 1024 * 1024  # audio URLs come from users
 DEMUCS_MODEL = os.environ.get("DEMUCS_MODEL", "htdemucs")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
 WHISPER_DIR = os.environ.get("WHISPER_DIR")  # baked into the image
@@ -38,9 +39,14 @@ def log(msg: str) -> None:
 
 
 def http_get(url: str) -> bytes:
+    if not url.lower().startswith(("https://", "http://")):
+        raise ValueError(f"not a web URL: {url[:80]}")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=180) as r:
-        return r.read()
+        data = r.read(MAX_DOWNLOAD + 1)
+    if len(data) > MAX_DOWNLOAD:
+        raise ValueError("file too large")
+    return data
 
 
 def fetch_song(api: str, uuid: str) -> dict:

@@ -1045,9 +1045,26 @@ pub async fn video_source(db: &sqlx::PgPool, uuid: &str) -> Result<Option<VideoS
     }))
 }
 
+/// Songs whose video is being made right now: a second request for one is not started.
+static VIDEOS_IN_PROGRESS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+/// At most this many ffmpeg renders at once (each takes a few CPU-minutes); the rest wait.
+static VIDEO_RENDERS: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
+
+/// Whether a video for this song is being made right now.
+pub fn video_in_progress(uuid: &str) -> bool {
+    VIDEOS_IN_PROGRESS.lock().map(|s| s.contains(uuid)).unwrap_or(false)
+}
+
 /// Internal helper: spawn video generation and save to DB when done. A song with a
-/// karaoke version gets its lyrics on screen, karaoke style.
+/// karaoke version gets its lyrics on screen, karaoke style. Does nothing when this
+/// song's video is already being made.
 pub fn spawn_video_generation(db: sqlx::PgPool, uuid: String, src: VideoSource) {
+    if !VIDEOS_IN_PROGRESS.lock().map(|mut s| s.insert(uuid.clone())).unwrap_or(false) {
+        tracing::info!(uuid = %uuid, "Video already being generated");
+        return;
+    }
     let VideoSource { audio_url, cover_url, title, artist } = src;
     let karaoke_json = format!("{}/{}/karaoke.json", crate::routes::karaoke::KARAOKE_DIR, uuid);
     let karaoke_json = std::path::Path::new(&karaoke_json).exists().then_some(karaoke_json);
@@ -1056,7 +1073,10 @@ pub fn spawn_video_generation(db: sqlx::PgPool, uuid: String, src: VideoSource) 
     let output_path = format!("{}/{}", VIDEO_DIR, filename);
     let video_url = format!("/video/{}", filename);
 
-    tokio::task::spawn_blocking(move || {
+    tokio::spawn(async move {
+        let _permit = VIDEO_RENDERS.acquire().await;
+        let uuid_done = uuid.clone();
+        let _ = tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new("/app/scripts/generate-video.sh");
         cmd.arg(&audio_url);
         cmd.arg(cover_url.as_deref().unwrap_or(""));
@@ -1083,6 +1103,11 @@ pub fn spawn_video_generation(db: sqlx::PgPool, uuid: String, src: VideoSource) 
                 tracing::error!(uuid = %uuid, "Failed to run generate-video.sh: {}", e);
             }
         }
+        })
+        .await;
+        if let Ok(mut s) = VIDEOS_IN_PROGRESS.lock() {
+            s.remove(&uuid_done);
+        }
     });
 }
 
@@ -1101,6 +1126,9 @@ pub async fn generate_video(
     ).bind(&uuid).fetch_optional(&state.db).await.ok().flatten();
     if let Some(url) = existing {
         return Ok(Json(serde_json::json!({ "status": "exists", "url": url })));
+    }
+    if video_in_progress(&uuid) {
+        return Ok(Json(serde_json::json!({ "status": "generating" })));
     }
 
     let Some(src) = video_source(&state.db, &uuid).await? else {
@@ -1134,6 +1162,9 @@ pub async fn generate_video_premium(
     ).bind(&uuid).fetch_optional(&state.db).await.ok().flatten();
     if let Some(url) = existing {
         return Ok(Json(serde_json::json!({ "status": "exists", "url": url })));
+    }
+    if video_in_progress(&uuid) {
+        return Ok(Json(serde_json::json!({ "status": "generating" })));
     }
 
     let Some(src) = video_source(&state.db, &uuid).await? else {

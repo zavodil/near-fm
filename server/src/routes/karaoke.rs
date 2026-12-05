@@ -23,6 +23,9 @@ const WORKER_UID: u32 = 1000;
 const WORKER_GID: u32 = 1000;
 /// Longer songs would tie the worker up for too long.
 const MAX_DURATION_SECONDS: i32 = 600;
+/// Lyrics past this many characters are not a song: matching them to the vocals would
+/// tie the worker up for hours.
+const MAX_LYRICS_CHARS: usize = 20_000;
 /// Karaoke versions a Premium user can make in any 7 days (admins: no limit).
 pub const WEEKLY_LIMIT: i64 = 3;
 
@@ -206,7 +209,8 @@ pub async fn request_karaoke(
     }
 
     let row: Option<(i32, Option<String>, String, Option<i32>)> = sqlx::query_as(
-        "SELECT id, lyrics, audio_url, audio_duration_seconds FROM songs WHERE uuid = $1 AND NOT is_deleted",
+        "SELECT id, lyrics, audio_url, audio_duration_seconds FROM songs
+         WHERE uuid = $1 AND NOT is_deleted AND NOT is_hidden AND is_validated",
     )
     .bind(&uuid)
     .fetch_optional(&state.db)
@@ -218,7 +222,10 @@ pub async fn request_karaoke(
     if lyrics.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "This song has no lyrics to sing".to_string()));
     }
-    if audio_url.is_empty() {
+    if lyrics.as_deref().map(str::len).unwrap_or(0) > MAX_LYRICS_CHARS {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "These lyrics are too long for karaoke".to_string()));
+    }
+    if !(audio_url.starts_with("https://") || audio_url.starts_with("http://")) {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "This song has no audio".to_string()));
     }
     if duration.unwrap_or(0) > MAX_DURATION_SECONDS {
@@ -230,7 +237,16 @@ pub async fn request_karaoke(
         return Ok(Json(current));
     }
 
-    // Queue it ("none", or a retry after "failed"), within the weekly limit.
+    // Queue it ("none", or a retry after "failed"), within the weekly limit. One request
+    // per user at a time (advisory lock until commit), so parallel requests cannot all
+    // pass the check before any is recorded.
+    let db_err = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let mut tx = state.db.begin().await.map_err(db_err)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7413, $1)")
+        .bind(claims.user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
     if !claims.is_admin {
         let q = quota(&state.db, claims.user_id).await?;
         if q.remaining == 0 {
@@ -247,9 +263,9 @@ pub async fn request_karaoke(
     )
     .bind(claims.user_id)
     .bind(song_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    .map_err(db_err)?;
     let dir = song_dir(&uuid);
     let io = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not queue karaoke: {}", e));
     std::fs::create_dir_all(&dir).map_err(io)?;
@@ -264,6 +280,7 @@ pub async fn request_karaoke(
     std::fs::write(&tmp, request.to_string()).map_err(io)?;
     let _ = std::os::unix::fs::chown(&tmp, Some(WORKER_UID), Some(WORKER_GID));
     std::fs::rename(&tmp, dir.join("request.json")).map_err(io)?;
+    tx.commit().await.map_err(db_err)?;
 
     tracing::info!(%uuid, user_id = claims.user_id, "Karaoke version queued");
     Ok(Json(KaraokeStatus { status: "queued", error: None }))

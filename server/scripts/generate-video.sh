@@ -21,8 +21,11 @@ KARAOKE_JSON="${6:-}"
 TMPDIR=$(mktemp -d /tmp/nearfm-video.XXXXXX)
 trap 'rm -rf "$TMPDIR"' EXIT
 
+# URLs come from users: web only (no file:// and the like), and no huge files.
+CURL=(curl -sL --proto =http,https --proto-redir =http,https --max-filesize 104857600 --max-time 300)
+
 # Download audio
-curl -sL -o "$TMPDIR/audio.mp3" "$AUDIO_URL"
+"${CURL[@]}" -o "$TMPDIR/audio.mp3" "$AUDIO_URL" || true
 if [ ! -s "$TMPDIR/audio.mp3" ]; then
   echo "ERROR: Failed to download audio" >&2
   exit 1
@@ -30,7 +33,7 @@ fi
 
 # Download or generate cover
 if [ -n "$COVER_URL" ]; then
-  curl -sL -o "$TMPDIR/cover.png" "$COVER_URL"
+  "${CURL[@]}" -o "$TMPDIR/cover.png" "$COVER_URL" || true
 fi
 if [ ! -s "$TMPDIR/cover.png" ]; then
   # Generate a gradient placeholder if no cover
