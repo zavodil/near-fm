@@ -128,25 +128,25 @@ pub fn karaoke_state(uuid: &str) -> KaraokeStatus {
     KaraokeStatus { status: "none", error: None }
 }
 
-/// GET /api/karaoke — public: every song with a karaoke version, newest version first.
+/// GET /api/karaoke — public: every song with a karaoke version, most popular first.
 pub async fn list_karaoke(State(state): State<AppState>) -> Result<Json<Vec<SongWithUploader>>, (StatusCode, String)> {
-    let mut ready: Vec<(String, std::time::SystemTime)> = Vec::new();
+    let mut uuids: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(KARAOKE_DIR) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if !valid_uuid(&name) {
                 continue;
             }
-            if let Ok(meta) = std::fs::metadata(entry.path().join("karaoke.json")) {
-                ready.push((name, meta.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            if entry.path().join("karaoke.json").is_file() {
+                uuids.push(name);
             }
         }
     }
-    if ready.is_empty() {
+    if uuids.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let uuids: Vec<String> = ready.iter().map(|(u, _)| u.clone()).collect();
-    let mut songs = sqlx::query_as::<_, SongWithUploader>(
+    // Most popular first, the same order as the feed's "Top".
+    let songs = sqlx::query_as::<_, SongWithUploader>(
         r#"SELECT s.*,
             u.slug AS uploader_account_id,
             u.account_id AS uploader_near_account_id,
@@ -164,14 +164,13 @@ pub async fn list_karaoke(State(state): State<AppState>) -> Result<Json<Vec<Song
         JOIN users u ON s.uploader_id = u.id
         LEFT JOIN categories c ON s.category_id = c.id
         LEFT JOIN languages l ON s.language_id = l.id
-        WHERE s.uuid = ANY($1) AND NOT s.is_deleted AND NOT s.is_hidden"#,
+        WHERE s.uuid = ANY($1) AND NOT s.is_deleted AND NOT s.is_hidden
+        ORDER BY s.top_score DESC NULLS LAST, s.score DESC, s.created_at DESC"#,
     )
     .bind(&uuids)
     .fetch_all(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let made: std::collections::HashMap<String, std::time::SystemTime> = ready.into_iter().collect();
-    songs.sort_by(|a, b| made.get(&b.uuid).cmp(&made.get(&a.uuid)));
     Ok(Json(songs))
 }
 
