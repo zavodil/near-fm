@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { getPlaylist, getPlaylistSongs } from "@/lib/api";
+import { getKaraokeIds, getPlaylist, getPlaylistSongs } from "@/lib/api";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
+import { KaraokeQueue } from "@/components/karaoke/KaraokeQueue";
 import type { Song, Playlist } from "@/types";
 
 export default function PlaylistPage() {
@@ -17,7 +18,14 @@ export default function PlaylistPage() {
   const [songs, setSongs] = useState<Song[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const { currentSong, isPlaying, togglePlay, playFromFeed, setQueue, next, previous } = useAudioPlayer();
+  const { currentSong, isPlaying, togglePlay, playFromFeed } = useAudioPlayer();
+  // Songs that have a karaoke version, and karaoke through the playlist from one of them.
+  const [karaokeIds, setKaraokeIds] = useState<Set<string>>(new Set());
+  const [singFrom, setSingFrom] = useState<string | null>(null);
+
+  useEffect(() => {
+    getKaraokeIds().then(setKaraokeIds);
+  }, []);
 
   useEffect(() => {
     if (!uuid) return;
@@ -58,9 +66,14 @@ export default function PlaylistPage() {
   }
 
   const feedImage = playlist.cover_image_url || songs[0]?.cover_image_url || ownerAvatarUrl;
+  const karaokeSongs = songs.filter((s) => karaokeIds.has(s.uuid));
+  const singStart = singFrom ? karaokeSongs.findIndex((s) => s.uuid === singFrom) : -1;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-10">
+      {singStart >= 0 && (
+        <KaraokeQueue songs={karaokeSongs} startIndex={singStart} onClose={() => setSingFrom(null)} />
+      )}
       <div className="flex flex-col md:flex-row gap-8 mb-8">
         {/* Cover */}
         <div className="w-full md:w-64 flex-shrink-0">
@@ -124,6 +137,23 @@ export default function PlaylistPage() {
                   </svg>
                 )}
               </button>
+              {karaokeSongs.length > 0 && (
+                <button
+                  onClick={() => {
+                    // From the song playing now, if it has karaoke; else from the first.
+                    const cur = currentSong && karaokeIds.has(currentSong.uuid) && karaokeSongs.some((s) => s.uuid === currentSong.uuid);
+                    setSingFrom(cur ? currentSong!.uuid : karaokeSongs[0].uuid);
+                  }}
+                  title={`Sing the ${karaokeSongs.length} karaoke song${karaokeSongs.length !== 1 ? "s" : ""} of this playlist`}
+                  className="h-10 px-4 rounded-full bg-gradient-to-r from-purple-600/30 to-cyan-500/30 border border-purple-400/30 text-purple-100 hover:from-purple-600/45 hover:to-cyan-500/45 transition flex items-center gap-2 text-sm font-medium"
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                  </svg>
+                  Karaoke
+                  <span className="text-purple-200/60 text-xs">{karaokeSongs.length}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -190,6 +220,18 @@ export default function PlaylistPage() {
                     {song.uploader_display_name || song.uploader_account_id}
                   </p>
                 </div>
+                {karaokeIds.has(song.uuid) && (
+                  <button
+                    onClick={() => setSingFrom(song.uuid)}
+                    title="Sing it: karaoke from this song on"
+                    aria-label={`Karaoke: ${song.title}`}
+                    className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-purple-300 hover:text-white hover:bg-purple-500/20 transition"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
+                    </svg>
+                  </button>
+                )}
                 {song.audio_duration_seconds && (
                   <span className="text-xs text-slate-600 shrink-0">
                     {Math.floor(song.audio_duration_seconds / 60)}:{String(song.audio_duration_seconds % 60).padStart(2, "0")}

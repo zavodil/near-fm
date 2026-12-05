@@ -49,6 +49,12 @@ function savePos(uuid: string, t: number, duration: number) {
   } catch { /* storage unavailable */ }
 }
 
+// Guide vocals on/off carries over from song to song.
+const GUIDE_KEY = "nearfm_karaoke_guide";
+function loadGuide(): boolean {
+  try { return localStorage.getItem(GUIDE_KEY) === "1"; } catch { return false; }
+}
+
 function fmt(t: number) {
   const s = Math.max(0, Math.floor(t));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -89,6 +95,11 @@ export function KaraokeMode({
   artist,
   cover,
   onClose,
+  onPrev,
+  onNext,
+  upNext,
+  position,
+  fromStart = false,
 }: {
   uuid: string;
   doc: KaraokeDoc;
@@ -96,10 +107,20 @@ export function KaraokeMode({
   artist?: string | null;
   cover?: string | null;
   onClose: () => void;
+  /** Singing through a list: the songs before and after this one. */
+  onPrev?: () => void;
+  onNext?: () => void;
+  /** Title of the next song, shown near the end. */
+  upNext?: string | null;
+  /** "2 / 7" in the header. */
+  position?: string;
+  /** Start at 0:00 rather than where this song was left (the next song of a list). */
+  fromStart?: boolean;
 }) {
   const { pause: pauseMainPlayer, currentSong: mainSong, currentTime: mainTime } = useAudioPlayer();
   // Start where singing last stopped; else where the main player was in this song.
   const [startAt] = useState(() => {
+    if (fromStart) return 0;
     const saved = loadPos(uuid);
     if (saved > 0) return saved;
     return mainSong?.uuid === uuid && mainTime > 3 ? mainTime : 0;
@@ -112,7 +133,7 @@ export function KaraokeMode({
   const [duration, setDuration] = useState(doc.duration || 0);
   const [playing, setPlaying] = useState(false);
   const [needsTap, setNeedsTap] = useState(false);
-  const [guide, setGuide] = useState(false);
+  const [guide, setGuide] = useState(() => !!doc.guide && loadGuide());
   const onCloseRef = useRef(onClose);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
@@ -192,7 +213,10 @@ export function KaraokeMode({
     const a = audioRef.current;
     if (!a) return;
     swapRef.current = { time: a.currentTime, play: !a.paused };
-    setGuide((g) => !g);
+    setGuide((g) => {
+      try { localStorage.setItem(GUIDE_KEY, g ? "0" : "1"); } catch { /* storage unavailable */ }
+      return !g;
+    });
   };
   const togglePlay = () => {
     const a = audioRef.current;
@@ -230,7 +254,7 @@ export function KaraokeMode({
           const a = audioRef.current;
           if (a) savePos(uuid, a.currentTime, a.duration);
         }}
-        onEnded={() => { setPlaying(false); savePos(uuid, 0, 0); }}
+        onEnded={() => { setPlaying(false); savePos(uuid, 0, 0); onNext?.(); }}
         onSeeked={() => setT(audioRef.current?.currentTime ?? 0)}
         onLoadedMetadata={(e) => {
           const a = e.currentTarget;
@@ -253,7 +277,9 @@ export function KaraokeMode({
           <img src={cover} alt="" className="w-10 h-10 rounded-lg object-cover shrink-0" />
         )}
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] uppercase tracking-[0.2em] text-purple-300/80">Karaoke</div>
+          <div className="text-[11px] uppercase tracking-[0.2em] text-purple-300/80">
+            Karaoke{position && <span className="text-white/40 tracking-normal"> · {position}</span>}
+          </div>
           <div className="truncate font-semibold">{title}</div>
           {artist && <div className="truncate text-xs text-white/50">{artist}</div>}
         </div>
@@ -308,6 +334,16 @@ export function KaraokeMode({
 
       {/* Controls */}
       <div className="relative px-4 sm:px-8 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3">
+        {upNext && duration > 0 && duration - t < 12 && (
+          <div className="mb-2 flex justify-center">
+            <button
+              onClick={onNext}
+              className="px-3 py-1.5 rounded-full text-xs bg-purple-500/20 border border-purple-400/30 text-purple-100 hover:bg-purple-500/30 max-w-full truncate"
+            >
+              Up next: {upNext} →
+            </button>
+          </div>
+        )}
         {resumedFrom > 0 && t >= resumedFrom - 1 && t < resumedFrom + 15 && (
           <div className="mb-2 flex justify-center">
             <button
@@ -333,6 +369,11 @@ export function KaraokeMode({
           <span>{fmt(duration)}</span>
         </div>
         <div className="mt-2 flex items-center justify-center gap-4">
+          {(onPrev || onNext) && (
+            <button onClick={onPrev} disabled={!onPrev} aria-label="Previous song" className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center">
+              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M6 6h2v12H6zM9.5 12l8.5 6V6z" /></svg>
+            </button>
+          )}
           <button onClick={() => seek(t - 10)} aria-label="Back 10 seconds" className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold">-10</button>
           <button onClick={togglePlay} aria-label={playing ? "Pause" : "Play"} className="w-14 h-14 rounded-full bg-gradient-to-br from-purple-600 to-purple-500 flex items-center justify-center shadow-lg shadow-purple-900/40">
             {playing ? (
@@ -342,6 +383,11 @@ export function KaraokeMode({
             )}
           </button>
           <button onClick={() => seek(t + 10)} aria-label="Forward 10 seconds" className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold">+10</button>
+          {(onPrev || onNext) && (
+            <button onClick={onNext} disabled={!onNext} aria-label="Next song" className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center justify-center">
+              <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" /></svg>
+            </button>
+          )}
         </div>
         <div className="mt-3 flex justify-center gap-2">
           <button

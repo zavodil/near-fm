@@ -10,6 +10,10 @@ const FEATURES = [
     desc: "Generate up to 3 songs per day for free — resets every midnight UTC. Uses any Suno model including the latest V5.5.",
   },
   {
+    title: "Karaoke out of any song",
+    desc: "One click on a song page turns it into karaoke: vocals taken out, lyrics lighting up word by word. Ready in about 3 minutes, then everyone can sing it.",
+  },
+  {
     title: "Diamond Likes",
     desc: "Highlight the best tracks with Diamond Likes — they carry more weight and boost songs to the top.",
   },
@@ -23,7 +27,7 @@ const FEATURES = [
   },
   {
     title: "Video generation",
-    desc: "Generate promo videos for any song with visualizer and cover art — download and share on social media.",
+    desc: "Generate promo videos for any song with visualizer and cover art — songs with karaoke get the lyrics on screen. Download and share on social media.",
   },
   {
     title: "Early access",

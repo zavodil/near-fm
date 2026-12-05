@@ -753,6 +753,22 @@ export async function getKaraokeStatus(uuid: string): Promise<{ status: KaraokeJ
   return fetchApi(`/api/songs/${uuid}/karaoke`);
 }
 
+/** Every song with a karaoke version, newest version first. */
+export async function getKaraokeSongs(): Promise<Song[]> {
+  return fetchApi(`/api/karaoke`);
+}
+
+// Which songs have karaoke, fetched once per page load (lists mark them with an icon).
+let karaokeIds: Promise<Set<string>> | null = null;
+export function getKaraokeIds(refresh = false): Promise<Set<string>> {
+  if (!karaokeIds || refresh) {
+    karaokeIds = getKaraokeSongs()
+      .then((songs) => new Set(songs.map((s) => s.uuid)))
+      .catch(() => { karaokeIds = null; return new Set<string>(); });
+  }
+  return karaokeIds;
+}
+
 /** Premium/admin: queue a karaoke version of the song. */
 export async function requestKaraoke(uuid: string): Promise<{ status: KaraokeJobStatus; error?: string }> {
   return fetchApi(`/api/songs/${uuid}/karaoke`, { method: "POST" });

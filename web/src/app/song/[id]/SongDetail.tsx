@@ -8,7 +8,7 @@ import { GenrePicker } from "@/components/song/GenrePicker";
 import type { Comment } from "@/lib/api";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
 import { KaraokeMode, fetchKaraoke, type KaraokeDoc } from "@/components/karaoke/KaraokeMode";
-import { getKaraokeStatus, requestKaraoke, type KaraokeJobStatus } from "@/lib/api";
+import { getKaraokeIds, getKaraokeStatus, requestKaraoke, type KaraokeJobStatus } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNearWallet } from "@/contexts/NearWalletContext";
 import { getRadioPlaylist } from "@/lib/api";
@@ -110,7 +110,7 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
     const id = setInterval(() => {
       getKaraokeStatus(uuid).then((r) => {
         setKaraokeJobFor({ uuid, ...r });
-        if (r.status === "ready") fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc }));
+        if (r.status === "ready") { getKaraokeIds(true); fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc })); }
       }).catch(() => {});
     }, 5000);
     return () => clearInterval(id);
@@ -122,7 +122,7 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
     requestKaraoke(uuid)
       .then((r) => {
         setKaraokeJobFor({ uuid, ...r });
-        if (r.status === "ready") fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc }));
+        if (r.status === "ready") { getKaraokeIds(true); fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc })); }
       })
       .catch((e) => setKaraokeJobFor({ uuid, status: "failed", error: e instanceof Error ? e.message : String(e) }));
   };
@@ -732,7 +732,7 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
                   karaokeBusy ? (
                     <span className="px-3 py-1.5 text-sm rounded-xl flex items-center gap-2 bg-purple-500/10 border border-purple-400/20 text-purple-200">
                       <span className="w-3.5 h-3.5 rounded-full border-2 border-purple-300/30 border-t-purple-300 animate-spin" />
-                      Making karaoke… ~2 min
+                      Making karaoke… ~3 min
                     </span>
                   ) : (
                     <button

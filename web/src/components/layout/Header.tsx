@@ -87,6 +87,7 @@ export function Header() {
         <nav className="hidden md:flex items-center gap-8" onClick={() => { try { localStorage.setItem("nearfm_visited", "1"); window.dispatchEvent(new Event("nearfm_dismiss_landing")); } catch {} }}>
           <Link href="/" className={navLink("/")}>Feed</Link>
           <Link href="/requests" className={navLink("/requests")}>Requests</Link>
+          <Link href="/karaoke" className={navLink("/karaoke")}>Karaoke</Link>
           <Link href="/create" className={navLink("/create")}>Create</Link>
           <Link href="/upload" className={navLink("/upload")}>Upload</Link>
           <Link href="/premium" className={navLink("/premium", pathname === "/premium" ? "" : "diamond-shimmer")}>Premium</Link>

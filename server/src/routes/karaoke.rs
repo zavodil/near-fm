@@ -14,6 +14,7 @@ use axum::{
 use serde::Serialize;
 
 use crate::auth::jwt::require_auth;
+use crate::db::models::SongWithUploader;
 use crate::AppState;
 
 pub const KARAOKE_DIR: &str = "/app/karaoke";
@@ -73,6 +74,53 @@ pub fn karaoke_state(uuid: &str) -> KaraokeStatus {
         return KaraokeStatus { status: "queued", error: None };
     }
     KaraokeStatus { status: "none", error: None }
+}
+
+/// GET /api/karaoke — public: every song with a karaoke version, newest version first.
+pub async fn list_karaoke(State(state): State<AppState>) -> Result<Json<Vec<SongWithUploader>>, (StatusCode, String)> {
+    let mut ready: Vec<(String, std::time::SystemTime)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(KARAOKE_DIR) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !valid_uuid(&name) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(entry.path().join("karaoke.json")) {
+                ready.push((name, meta.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            }
+        }
+    }
+    if ready.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let uuids: Vec<String> = ready.iter().map(|(u, _)| u.clone()).collect();
+    let mut songs = sqlx::query_as::<_, SongWithUploader>(
+        r#"SELECT s.*,
+            u.slug AS uploader_account_id,
+            u.account_id AS uploader_near_account_id,
+            u.display_name AS uploader_display_name,
+            u.reputation_score AS uploader_reputation,
+            u.twitter_handle AS uploader_twitter_handle,
+            u.is_agent AS uploader_is_agent,
+            c.name AS category_name,
+            c.slug AS category_slug,
+            l.code AS language_code,
+            l.name AS language_name,
+            (SELECT COUNT(*) FROM comments cm WHERE cm.song_id = s.id AND NOT cm.is_hidden) AS comment_count,
+            COALESCE((SELECT json_agg(json_build_object('id', g.id, 'name', g.name, 'slug', g.slug, 'display_order', g.display_order, 'created_at', g.created_at))::text FROM song_genres sg JOIN genres g ON g.id = sg.genre_id WHERE sg.song_id = s.id), '[]') AS genres_json
+        FROM songs s
+        JOIN users u ON s.uploader_id = u.id
+        LEFT JOIN categories c ON s.category_id = c.id
+        LEFT JOIN languages l ON s.language_id = l.id
+        WHERE s.uuid = ANY($1) AND NOT s.is_deleted AND NOT s.is_hidden"#,
+    )
+    .bind(&uuids)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let made: std::collections::HashMap<String, std::time::SystemTime> = ready.into_iter().collect();
+    songs.sort_by(|a, b| made.get(&b.uuid).cmp(&made.get(&a.uuid)));
+    Ok(Json(songs))
 }
 
 /// GET /api/songs/:uuid/karaoke — public.
