@@ -13,11 +13,29 @@ TAG_RE = re.compile(r"\[([^\]]*)\]")
 # "(Beat drops hard, 808s rolling)" is a stage direction, "(oh yeah)" is sung.
 PAREN_RE = re.compile(r"\(([^()]*)\)")
 DIRECTION_RE = re.compile(
-    r"\b(beat|beats|drops?|808s?|bpm|instrumental|intro|outro|verse|chorus|"
+    r"\b(beat|beats|drops?|808s?|bpm|instrumental|intro|outro|verses?|chorus|"
     r"pre-chorus|bridge|hook|fades?|fade-out|solo|interlude|spoken|music|"
-    r"guitar|drums?|bass|synths?|piano|energy|tempo|vibe|vibes|sfx)\b",
+    r"guitar|drums?|bass|synths?|piano|energy|tempo|vibe|vibes|sfx|"
+    r"crowd|chant|chanting|choir|vocals?|harmony|harmonies|ad-?libs?|style|"
+    r"hybrid|version|remix|a cappella|acapella)\b|×",
     re.IGNORECASE,
 )
+# "HIM: just made a swap" names who sings. A fixed list, so sung lines such as
+# "TVL: a hundred million" stay as they are.
+SPEAKER_RE = re.compile(
+    r"^(?:him|her|both|all|choir|crowd|male|female|man|woman|girl|boy|duet|lead|"
+    r"backing|backup|rapper|singer|vocalist)(?:\s*\d+)?\s*:\s+",
+    re.IGNORECASE,
+)
+# Markdown around a whole line: "**Title**", "# Title", "*(...)*".
+MD_WRAP_RE = re.compile(r"^[#>*_\s]+|[*_\s]+$")
+# A section name heading a line that holds a whole verse (lyrics pasted without line
+# breaks): "Chorus NVIDIA tokenized, ...", "Verse 1 Woke up, ...". Only on long lines,
+# and only capitalised and followed by a capitalised word.
+INLINE_SECTION_RE = re.compile(
+    r"^(?:Final |Pre-?)?(?:Intro|Outro|Chorus|Verse|Bridge|Hook|Refrain)(?: \d+)?\s+(?=[A-Z0-9])"
+)
+LONG_LINE_WORDS = 14
 
 
 @dataclass
@@ -32,23 +50,35 @@ def _strip_directions(text: str) -> str:
     return PAREN_RE.sub(lambda m: "" if DIRECTION_RE.search(m.group(1)) else m.group(0), text)
 
 
-def parse_lyrics(raw: str) -> list[Line]:
-    """Singable lines, in order, each with its section and its words (split on spaces)."""
+def parse_lyrics(raw: str, title: str | None = None) -> list[Line]:
+    """Singable lines, in order, each with its section and its words (split on spaces).
+
+    Drops what is clearly not sung (section tags, stage directions in parentheses,
+    singer labels, the song's title as a formatted heading) and nothing that might be.
+    """
     lines: list[Line] = []
     section: str | None = None
     stanza, broke = 0, False
     for raw_line in (raw or "").replace("\r\n", "\n").split("\n"):
         stripped = raw_line.strip()
-        lead = TAG_RE.match(stripped)
+        unwrapped = MD_WRAP_RE.sub("", stripped)
+        formatted = unwrapped != stripped
+        lead = TAG_RE.match(unwrapped)
         if lead:
             section = lead.group(1).strip() or None
         if lead or not stripped:
             broke = True
-        text = TAG_RE.sub("", stripped)
+        text = TAG_RE.sub("", unwrapped)
         text = _strip_directions(text)
         text = re.sub(r"[*_#`]", "", text)
         text = re.sub(r"\s+", " ", text).strip()
+        text = SPEAKER_RE.sub("", text)
+        if len(text.split(" ")) >= LONG_LINE_WORDS:
+            text = INLINE_SECTION_RE.sub("", text)
         if not re.search(r"\w", text):
+            continue
+        # The title as a heading above the lyrics ("**Nearly December**").
+        if not lines and formatted and title and _norm(text) == _norm(title):
             continue
         if broke and lines:
             stanza += 1
@@ -308,6 +338,80 @@ def stretched_lines(doc: dict) -> list[str]:
         if dur > max(8.0, 1.2 * len(line["words"])):
             out.append(f'{line["start"]:.1f}s "{line["text"][:40]}" lasts {dur:.1f}s')
     return out
+
+
+# Words that mark a heading ("NEAR Protocol – Tokenized $NVDA Rap"), not a lyric.
+HEADER_RE = re.compile(
+    r"\b(rap|rock|ballad|anthem|remix|version|edit|mix|feat|ft|hip-?hop|lo-?fi|edm|"
+    r"metal|punk|trap|drill|r&b|country|jazz|reggae|official|lyrics)\b|\s[–—|]\s",
+    re.IGNORECASE,
+)
+HEARD_WINDOW = 80  # transcript words the opening lines are looked for in
+
+
+def heard_ratio(line: Line, heard: list[str], limit: int = HEARD_WINDOW) -> float:
+    """How well the line matches its best span of the transcript's first words (0..1)."""
+    text = _norm(line.text)
+    words = [w for w in (_norm(h) for h in heard[:limit]) if w]
+    n = len(line.words)
+    best = 0.0
+    for a in range(len(words)):
+        for k in range(max(1, n // 2), n + n // 2 + 2):
+            if a + k > len(words):
+                break
+            best = max(best, SequenceMatcher(None, text, "".join(words[a:a + k]), autojunk=False).ratio())
+    return best
+
+
+def leading_headers(lines: list[Line], heard: list[str], title: str | None = None) -> list[int]:
+    """Opening lines that are a heading, not lyrics: before any line that was heard,
+    looking like a heading (genre words, "Title – subtitle", or the song's title), and
+    not heard themselves. At most two. Anything less certain stays."""
+    if not heard:
+        return []
+    out = []
+    for i, line in enumerate(lines[:2]):
+        if heard_ratio(line, heard) >= 0.45:
+            break  # sung: the lyrics have started
+        looks = bool(HEADER_RE.search(line.text)) or (title and _norm(title) in _norm(line.text))
+        if not looks:
+            break
+        out.append(i)
+    return out
+
+
+def split_long_lines(lines: list[Line], timings, max_words: int = 12):
+    """Lines too long to read at a glance (lyrics pasted without line breaks), cut into
+    pieces where the singer pauses, preferring a capital letter or punctuation. Display
+    only: every word and its timing stays. Returns (lines, timings)."""
+    out_lines, out_times = [], []
+    for line, times in zip(lines, timings):
+        words = line.words
+        if len(words) <= max_words + 2:
+            out_lines.append(line)
+            out_times.append(times)
+            continue
+        start = 0
+        while len(words) - start > max_words + 2:
+            best_k, best_score = start + max_words, float("-inf")
+            for k in range(start + 5, start + max_words + 1):
+                if len(words) - k < 4:
+                    break
+                score = times[k][0] - times[k - 1][1]
+                if words[k][:1].isupper():
+                    score += 0.25
+                if words[k - 1][-1:] in ",.;:!?…—":
+                    score += 0.2
+                if score > best_score:
+                    best_k, best_score = k, score
+            chunk = words[start:best_k]
+            out_lines.append(Line(text=" ".join(chunk), section=line.section, words=chunk, stanza=line.stanza))
+            out_times.append(times[start:best_k])
+            start = best_k
+        chunk = words[start:]
+        out_lines.append(Line(text=" ".join(chunk), section=line.section, words=chunk, stanza=line.stanza))
+        out_times.append(times[start:])
+    return out_lines, out_times
 
 
 def build_doc(lines: list[Line], timings, meta: dict) -> dict:

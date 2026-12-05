@@ -25,7 +25,8 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 
-from lyrics import alignment_text, build_doc, expand, map_timings, drop_repeat_at, parse_lyrics, squeezed, stretched_lines, sung_order
+from lyrics import (alignment_text, build_doc, drop_repeat_at, expand, leading_headers, map_timings,
+                    parse_lyrics, split_long_lines, squeezed, stretched_lines, sung_order)
 
 UA = "near-fm-karaoke/1"
 MAX_DOWNLOAD = 100 * 1024 * 1024  # audio URLs come from users
@@ -172,7 +173,8 @@ def main() -> int:
         log("ERROR: song has no audio_url")
         return 1
 
-    lines = parse_lyrics(raw_lyrics)
+    title = song.get("title")
+    lines = parse_lyrics(raw_lyrics, title)
     if not lines:
         log("ERROR: no singable lyrics")
         return 1
@@ -193,7 +195,15 @@ def main() -> int:
         t1 = time.time()
         model = load_whisper()
         heard = transcribe(model, vocals, language)
+        # A heading above the lyrics that is not sung ("Artist – Song Rap").
+        headers = leading_headers(lines, heard, title)
+        left_out = [lines[i].text for i in headers]
+        if left_out:
+            log("not sung, left out: " + "; ".join(left_out))
+            lines = [l for i, l in enumerate(lines) if i not in headers]
         order, structure = sung_order(lines, heard)
+        if left_out:
+            structure["left_out"] = left_out
         log(f"heard {len(heard)} words in {time.time() - t1:.0f}s; {structure}")
 
         t1 = time.time()
@@ -216,6 +226,8 @@ def main() -> int:
         if timings is None:
             log("ERROR: alignment returned no words")
             return 1
+        # Verses pasted as one line: shown in readable pieces, cut where the singer pauses.
+        lines, timings = split_long_lines(lines, timings)
 
         doc = build_doc(lines, timings, {
             "song_uuid": args.song,

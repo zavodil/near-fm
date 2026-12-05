@@ -2,7 +2,7 @@
 
 import unittest
 
-from lyrics import alignment_text, build_doc, map_timings, parse_lyrics, drop_repeat_at, repeat_passes, squeezed, stretched_lines, sung_order
+from lyrics import Line, heard_ratio, leading_headers, split_long_lines, alignment_text, build_doc, map_timings, parse_lyrics, drop_repeat_at, repeat_passes, squeezed, stretched_lines, sung_order
 
 RAW = """[Verse 1]
 I sold some of my ICP
@@ -121,6 +121,58 @@ class SungOrderTests(unittest.TestCase):
             {"text": "late line", "start": 57.5, "end": 73.2, "words": [0, 0]},
         ]}
         self.assertEqual(len(stretched_lines(doc)), 1)
+
+
+class CleanupTests(unittest.TestCase):
+    def test_singer_labels_go_sung_colons_stay(self):
+        lines = parse_lyrics("HIM: just made a swap\nBOTH: was easier\nTVL: a hundred million.\nPrice: one dollar.")
+        self.assertEqual([l.text for l in lines], [
+            "just made a swap", "was easier", "TVL: a hundred million.", "Price: one dollar.",
+        ])
+
+    def test_directions_in_parentheses(self):
+        lines = parse_lyrics("(crowd chant) KAS! NEAR!\nKaspa to zero? (crowd) Lines, man!\n"
+                             "*(Taylor Swift × Metallica hybrid — storytelling verses)*\nHold me (oh yeah)")
+        self.assertEqual([l.text for l in lines], [
+            "KAS! NEAR!", "Kaspa to zero? Lines, man!", "Hold me (oh yeah)",
+        ])
+
+    def test_title_heading_goes_only_when_formatted_and_first(self):
+        raw = "**Nearly December**\n**[Verse 1 – soft]**\nNearly December, here we are"
+        self.assertEqual([l.text for l in parse_lyrics(raw, "Nearly December")], ["Nearly December, here we are"])
+        # Sung title, not formatted: stays.
+        self.assertEqual([l.text for l in parse_lyrics("Nearly December\nhere we are", "Nearly December")],
+                         ["Nearly December", "here we are"])
+
+    def test_inline_section_name_only_on_long_lines(self):
+        long = "Chorus NVIDIA tokenized, Ondo on the chain NEAR Protocol, we rewrite the game and buy the spot all night"
+        self.assertTrue(parse_lyrics(long)[0].text.startswith("NVIDIA tokenized"))
+        self.assertEqual(parse_lyrics("Bridge Over Troubled Water")[0].text, "Bridge Over Troubled Water")
+
+    def test_leading_header_dropped_only_if_unheard_and_header_like(self):
+        lines = parse_lyrics("NEAR Protocol – Tokenized $NVDA Rap\nLeather jacket on, that is the state of shipping")
+        heard = "leather jacket on that is the state of shipping".split()
+        self.assertEqual(leading_headers(lines, heard), [0])
+        # A first line that was heard stays, whatever it looks like.
+        heard2 = "near protocol tokenized nvidia rap leather jacket on that is the state of shipping".split()
+        self.assertEqual(leading_headers(lines, heard2), [])
+        # An unheard first line that does not look like a heading stays (quiet intro).
+        quiet = parse_lyrics("Close your eyes now\nLeather jacket on, that is the state of shipping")
+        self.assertEqual(leading_headers(quiet, heard), [])
+        self.assertGreater(heard_ratio(lines[1], heard), 0.9)
+
+    def test_split_long_lines_keeps_every_word_and_time(self):
+        words = ("Leather jacket on, that is the state of shipping Jensen been repping that fit "
+                 "since the chips started ripping Illia said it clean").split()
+        times = [(i * 0.3, i * 0.3 + 0.25) for i in range(len(words))]
+        times = [(s + (0.6 if i >= 9 else 0), e + (0.6 if i >= 9 else 0)) for i, (s, e) in enumerate(times)]
+        line = Line(text=" ".join(words), section=None, words=words)
+        out, out_t = split_long_lines([line], [times])
+        self.assertGreater(len(out), 1)
+        self.assertEqual([w for l in out for w in l.words], words)
+        self.assertEqual([t for ts in out_t for t in ts], times)
+        self.assertEqual(out[1].words[0], "Jensen")  # the pause and the capital
+        self.assertTrue(all(len(l.words) <= 14 for l in out))
 
 
 class MapTests(unittest.TestCase):
