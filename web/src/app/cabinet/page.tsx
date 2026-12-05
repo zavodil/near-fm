@@ -167,9 +167,9 @@ export default function CabinetPage() {
               <div className="text-xs text-slate-500">Boosts songs in feed</div>
             </div>
             <div className="space-y-1">
-              <div className="text-slate-400">Playlists</div>
+              <div className="text-slate-400">Playlists & Karaoke</div>
               <div className="text-[#00ec97] font-semibold">Available</div>
-              <div className="text-xs text-slate-500">Create & share playlists</div>
+              <div className="text-xs text-slate-500">Share playlists · <Link href="/karaoke" className="hover:text-slate-300">make karaoke, 3/week</Link></div>
             </div>
             <div className="space-y-1">
               <div className="text-slate-400">Active until</div>
@@ -185,7 +185,7 @@ export default function CabinetPage() {
             <div>
               <h2 className="text-base font-semibold text-slate-300 mb-1">Get Premium — $10/month</h2>
               <p className="text-sm text-slate-500">
-                40 free AI credits/day · 3 songs/day · Diamond Likes · Playlists
+                40 free AI credits/day · 3 songs/day · Diamond Likes · Playlists · Karaoke
               </p>
             </div>
             <Link
