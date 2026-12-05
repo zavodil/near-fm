@@ -410,3 +410,9 @@ input[type="range"]::-moz-range-thumb {
   50% { height: 100%; }
 }
 
+
+/* Karaoke intro card */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}

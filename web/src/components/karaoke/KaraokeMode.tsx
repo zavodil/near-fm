@@ -35,6 +35,8 @@ export async function fetchKaraoke(uuid: string): Promise<KaraokeDoc | null> {
 const LEAD = 0.25;
 // A gap this long between lines shows a countdown to the next one instead of the old line.
 const GAP = 3;
+// Before the first line: the song's title card until this many seconds before the words.
+const INTRO_CARD = 4;
 
 // Where singing stopped, per song, so reopening continues from there.
 const posKey = (uuid: string) => `nearfm_karaoke_pos:${uuid}`;
@@ -294,6 +296,21 @@ export function KaraokeMode({
           // One fixed layout for the countdown and for singing: the big line is the line
           // being (or about to be) sung, the small one the line after it. The countdown
           // dots float above the big line, so nothing moves when they disappear.
+          // The intro: cover, title and artist until the first words are near.
+          if (idx < 0 && lines[0] && lines[0].start - t > INTRO_CARD) {
+            return (
+              <div className="flex flex-col items-center gap-4 sm:gap-6 animate-[fadeIn_0.6s_ease-out]">
+                {cover && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={cover} alt="" className="w-40 h-40 sm:w-56 sm:h-56 md:w-72 md:h-72 rounded-2xl object-cover shadow-2xl shadow-purple-900/50 ring-1 ring-white/10" />
+                )}
+                <div className="space-y-1 sm:space-y-2">
+                  <p className="text-3xl sm:text-5xl md:text-6xl font-bold leading-tight max-w-4xl">{title}</p>
+                  {artist && <p className="text-lg sm:text-2xl md:text-3xl text-white/55">{artist}</p>}
+                </div>
+              </div>
+            );
+          }
           const bigIdx = waiting ? idx + 1 : idx;
           const big = lines[bigIdx];
           if (!big) return <p className="text-2xl sm:text-4xl text-white/60">♪</p>;
