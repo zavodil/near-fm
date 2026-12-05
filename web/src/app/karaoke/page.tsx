@@ -87,8 +87,8 @@ export default function KaraokePage() {
           <div className="font-semibold text-white">Make karaoke out of any song</div>
           <div className="text-sm text-slate-400">
             {canMake
-              ? "You have Premium: open any song with lyrics and press “Make karaoke”. It is ready in about 3 minutes — and then everyone can sing it."
-              : "Premium members turn any song with lyrics into karaoke with one click on the song page. It is ready in about 3 minutes — and then everyone can sing it."}
+              ? "You have Premium: open any song with lyrics and press “Make karaoke” — 3 songs a week. Each is ready in about 3 minutes, and then everyone can sing it."
+              : "Premium members turn any song with lyrics into karaoke with one click on the song page — 3 songs a week. Each is ready in about 3 minutes, and then everyone can sing it."}
           </div>
         </div>
         {!canMake && (

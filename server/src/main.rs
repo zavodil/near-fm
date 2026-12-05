@@ -236,6 +236,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/songs/:uuid/coins", get(routes::coins::list))
         .route("/api/coins/reference/:hash", get(routes::coins::get_reference))
         .route("/api/me/diamond-likes-remaining", get(routes::songs::get_diamond_likes_remaining))
+        .route("/api/me/karaoke-quota", get(routes::karaoke::karaoke_quota))
         .route("/api/radio", get(routes::songs::get_radio))
         .route("/api/karaoke", get(routes::karaoke::list_karaoke))
         .route("/api/radio/skip", post(routes::songs::radio_skip))

@@ -11,7 +11,7 @@ const FEATURES = [
   },
   {
     title: "Karaoke out of any song",
-    desc: "One click on a song page turns it into karaoke: vocals taken out, lyrics lighting up word by word. Ready in about 3 minutes, then everyone can sing it.",
+    desc: "One click on a song page turns it into karaoke: vocals taken out, lyrics lighting up word by word. 3 songs a week, each ready in about 3 minutes — then everyone can sing it.",
   },
   {
     title: "Diamond Likes",

@@ -23,6 +23,55 @@ const WORKER_UID: u32 = 1000;
 const WORKER_GID: u32 = 1000;
 /// Longer songs would tie the worker up for too long.
 const MAX_DURATION_SECONDS: i32 = 600;
+/// Karaoke versions a Premium user can make in any 7 days (admins: no limit).
+pub const WEEKLY_LIMIT: i64 = 3;
+
+#[derive(Serialize)]
+pub struct KaraokeQuota {
+    pub limit: i64,
+    pub used: i64,
+    pub remaining: i64,
+    /// When the oldest counted request leaves the 7-day window (only when none remain).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The user's requests of the last 7 days that count: their karaoke is ready or still
+/// being made. A failed one gives the slot back.
+async fn quota(db: &sqlx::PgPool, user_id: i32) -> Result<KaraokeQuota, (StatusCode, String)> {
+    let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT s.uuid, kr.created_at FROM karaoke_requests kr JOIN songs s ON s.id = kr.song_id
+         WHERE kr.user_id = $1 AND kr.created_at > NOW() - INTERVAL '7 days'
+         ORDER BY kr.created_at",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let counted: Vec<chrono::DateTime<chrono::Utc>> = rows
+        .into_iter()
+        .filter(|(uuid, _)| matches!(karaoke_state(uuid).status, "ready" | "queued" | "processing"))
+        .map(|(_, at)| at)
+        .collect();
+    let used = counted.len() as i64;
+    let remaining = (WEEKLY_LIMIT - used).max(0);
+    let next_at = if remaining == 0 {
+        // The slot that frees up first: the one that, once gone, leaves used < limit.
+        counted.get((used - WEEKLY_LIMIT) as usize).map(|at| *at + chrono::Duration::days(7))
+    } else {
+        None
+    };
+    Ok(KaraokeQuota { limit: WEEKLY_LIMIT, used, remaining, next_at })
+}
+
+/// GET /api/me/karaoke-quota — how many karaoke versions the user can still make this week.
+pub async fn karaoke_quota(
+    State(state): State<AppState>,
+    extensions: Extensions,
+) -> Result<Json<KaraokeQuota>, (StatusCode, String)> {
+    let claims = require_auth(&extensions).map_err(|s| (s, "Authentication required".to_string()))?;
+    Ok(Json(quota(&state.db, claims.user_id).await?))
+}
 
 #[derive(Serialize)]
 pub struct KaraokeStatus {
@@ -156,14 +205,14 @@ pub async fn request_karaoke(
         }
     }
 
-    let row: Option<(Option<String>, String, Option<i32>)> = sqlx::query_as(
-        "SELECT lyrics, audio_url, audio_duration_seconds FROM songs WHERE uuid = $1 AND NOT is_deleted",
+    let row: Option<(i32, Option<String>, String, Option<i32>)> = sqlx::query_as(
+        "SELECT id, lyrics, audio_url, audio_duration_seconds FROM songs WHERE uuid = $1 AND NOT is_deleted",
     )
     .bind(&uuid)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let Some((lyrics, audio_url, duration)) = row else {
+    let Some((song_id, lyrics, audio_url, duration)) = row else {
         return Err((StatusCode::NOT_FOUND, "Song not found".to_string()));
     };
     if lyrics.as_deref().map(str::trim).unwrap_or("").is_empty() {
@@ -181,7 +230,26 @@ pub async fn request_karaoke(
         return Ok(Json(current));
     }
 
-    // Queue it ("none", or a retry after "failed").
+    // Queue it ("none", or a retry after "failed"), within the weekly limit.
+    if !claims.is_admin {
+        let q = quota(&state.db, claims.user_id).await?;
+        if q.remaining == 0 {
+            let when = q.next_at.map(|t| format!(" The next one frees up on {}.", t.format("%b %-d, %H:%M UTC"))).unwrap_or_default();
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("You've made {} karaoke versions this week (the limit).{}", WEEKLY_LIMIT, when),
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO karaoke_requests (user_id, song_id) VALUES ($1, $2)
+         ON CONFLICT (user_id, song_id) DO UPDATE SET created_at = NOW()",
+    )
+    .bind(claims.user_id)
+    .bind(song_id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let dir = song_dir(&uuid);
     let io = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not queue karaoke: {}", e));
     std::fs::create_dir_all(&dir).map_err(io)?;

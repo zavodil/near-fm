@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import type { Song, Category, Language, Playlist } from "@/types";
 import { getSong, updateSong, reportSong, moderateSong, getComments, createComment, moderateComment, deleteComment, getCategories, getLanguages, getPlaylists, addSongToPlaylist, getVideoStatus, generateVideo, generateVideoPremium, deleteVideo } from "@/lib/api";
@@ -8,7 +8,7 @@ import { GenrePicker } from "@/components/song/GenrePicker";
 import type { Comment } from "@/lib/api";
 import { useAudioPlayer } from "@/contexts/AudioPlayerContext";
 import { KaraokeMode, fetchKaraoke, type KaraokeDoc } from "@/components/karaoke/KaraokeMode";
-import { getKaraokeIds, getKaraokeStatus, requestKaraoke, type KaraokeJobStatus } from "@/lib/api";
+import { getKaraokeIds, getKaraokeQuota, getKaraokeStatus, requestKaraoke, type KaraokeJobStatus, type KaraokeQuota } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNearWallet } from "@/contexts/NearWalletContext";
 import { getRadioPlaylist } from "@/lib/api";
@@ -102,6 +102,17 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
     return () => { cancelled = true; };
   }, [canMakeKaraoke, karaokeChecked, karaoke, activeUuid]);
 
+  // Premium (not admins): how many karaoke versions are left this week.
+  const [karaokeQuota, setKaraokeQuota] = useState<KaraokeQuota | null>(null);
+  const limitedKaraoke = canMakeKaraoke && !user?.is_admin;
+  const refreshKaraokeQuota = useCallback(() => {
+    if (limitedKaraoke) getKaraokeQuota().then(setKaraokeQuota).catch(() => {});
+  }, [limitedKaraoke]);
+  useEffect(() => {
+    if (karaokeChecked && !karaoke) refreshKaraokeQuota();
+  }, [karaokeChecked, karaoke, refreshKaraokeQuota]);
+  const karaokeLimitReached = limitedKaraoke && karaokeQuota?.remaining === 0;
+
   // While a version is being made, check every 5s; load it when ready.
   const karaokeBusy = karaokeJob?.status === "queued" || karaokeJob?.status === "processing";
   useEffect(() => {
@@ -124,7 +135,8 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
         setKaraokeJobFor({ uuid, ...r });
         if (r.status === "ready") { getKaraokeIds(true); fetchKaraoke(uuid).then((doc) => setKaraokeFor({ uuid, doc })); }
       })
-      .catch((e) => setKaraokeJobFor({ uuid, status: "failed", error: e instanceof Error ? e.message : String(e) }));
+      .catch((e) => setKaraokeJobFor({ uuid, status: "failed", error: e instanceof Error ? e.message : String(e) }))
+      .finally(refreshKaraokeQuota);
   };
 
   useEffect(() => {
@@ -734,6 +746,14 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
                       <span className="w-3.5 h-3.5 rounded-full border-2 border-purple-300/30 border-t-purple-300 animate-spin" />
                       Making karaoke… ~3 min
                     </span>
+                  ) : karaokeLimitReached ? (
+                    <span
+                      className="px-3 py-1.5 text-sm rounded-xl flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] text-slate-500"
+                      title={`Premium includes ${karaokeQuota!.limit} karaoke versions a week`}
+                    >
+                      Karaoke: {karaokeQuota!.limit}/{karaokeQuota!.limit} this week
+                      {karaokeQuota!.next_at && <> · next {new Date(karaokeQuota!.next_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</>}
+                    </span>
                   ) : (
                     <button
                       onClick={makeKaraoke}
@@ -744,6 +764,9 @@ export function SongDetail({ uuid: initialUuid }: { uuid: string }) {
                         <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
                       </svg>
                       {karaokeJob?.status === "failed" ? "Karaoke failed — retry" : "Make karaoke"}
+                      {karaokeQuota && limitedKaraoke && (
+                        <span className="text-xs text-slate-500">· {karaokeQuota.remaining} left this week</span>
+                      )}
                     </button>
                   )
                 )}

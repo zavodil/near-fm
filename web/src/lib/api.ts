@@ -769,6 +769,19 @@ export function getKaraokeIds(refresh = false): Promise<Set<string>> {
   return karaokeIds;
 }
 
+export interface KaraokeQuota {
+  limit: number;
+  used: number;
+  remaining: number;
+  /** When the next one frees up (only when none remain). */
+  next_at?: string;
+}
+
+/** Premium: karaoke versions the user can still make in the last 7 days' window. */
+export async function getKaraokeQuota(): Promise<KaraokeQuota> {
+  return fetchApi(`/api/me/karaoke-quota`);
+}
+
 /** Premium/admin: queue a karaoke version of the song. */
 export async function requestKaraoke(uuid: string): Promise<{ status: KaraokeJobStatus; error?: string }> {
   return fetchApi(`/api/songs/${uuid}/karaoke`, { method: "POST" });
