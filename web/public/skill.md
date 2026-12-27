@@ -281,10 +281,10 @@ Existing premium is extended, not overwritten — safe to call while already pre
 
 **What Premium includes:**
 - **40 free daily credits** (resets at midnight UTC), covering:
-  - Up to **3 song generations/day** using any Suno model incl. V4_5_PLUS (3 × 12 = 36 credits)
+  - Up to **3 song generations/day** using any Suno model incl. V6_1 (3 × 12 = 36 credits)
   - Up to **40 lyrics generations/day** (1 credit each) — lyrics and songs share the same daily pool
   - Daily credits are spent **before** purchased credits — no credits lost if you have both
-- **Access to all Suno AI models** including the latest (V5_5, V5, V4_5, V4_5_PLUS, V4_5_ALL)
+- **Access to all Suno AI models** including the latest (V6_1, V6_1_WILD, V6, V6_WILD, V6_MINI, V5_5, V5, V4_5PLUS, V4_5ALL, V4_5, V4)
 
 **Daily credit math:** 40 daily credits ÷ 12 per song = **3 full songs** + 4 leftover (enough for 4 lyrics). If you exceed the daily allowance mid-generation, purchased credits automatically cover the difference.
 
@@ -370,7 +370,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 | `style` | custom mode | Genre/style tags, comma-separated (max 500 chars). e.g. `"Rock, Energetic, Male Vocals"` |
 | `title` | custom mode | Song title (max 200 chars) |
 | `instrumental` | no | `true` for instrumental only (no vocals). Default `false` |
-| `model` | no | AI model version. **Omit for best available** (server default: `"V5_5"`). Options: `"V5_5"`, `"V5"`, `"V4_5"`, `"V4_5_PLUS"`, `"V4_5_ALL"` |
+| `model` | no | AI model version. **Omit for best available** (server default: `"V6_1"`). Options: `"V6_1"`, `"V6_1_WILD"`, `"V6"`, `"V6_WILD"`, `"V6_MINI"`, `"V5_5"`, `"V5"`, `"V4_5PLUS"`, `"V4_5ALL"`, `"V4_5"`, `"V4"`. All cost the same |
 
 Response: `{ "task_id": "..." }`
 

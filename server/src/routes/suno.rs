@@ -524,6 +524,25 @@ fn parse_suno_songs(data: Option<&[SunoSongData]>) -> Vec<SongVariant> {
 // ── Handlers ──
 
 /// POST /api/suno/generate — proxy music generation to Suno API
+/// Models sunoapi.org accepts (docs.sunoapi.org/suno-api/generate-music); all cost the same.
+const SUNO_MODELS: &[&str] = &[
+    "V6_1", "V6_1_WILD", "V6", "V6_WILD", "V6_MINI", "V5_5", "V5", "V4_5PLUS", "V4_5ALL", "V4_5", "V4",
+];
+const SUNO_DEFAULT_MODEL: &str = "V6_1";
+
+/// The model to send: the default when none is given; names we used to advertise
+/// (V4_5_PLUS, V4_5_ALL) mapped to Suno's spelling; None for anything unknown.
+fn suno_model(requested: Option<&str>) -> Option<String> {
+    let m = requested.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(SUNO_DEFAULT_MODEL);
+    let m = m.to_ascii_uppercase().replace('.', "_");
+    let m = match m.as_str() {
+        "V4_5_PLUS" => "V4_5PLUS".to_string(),
+        "V4_5_ALL" => "V4_5ALL".to_string(),
+        _ => m,
+    };
+    SUNO_MODELS.contains(&m.as_str()).then_some(m)
+}
+
 pub async fn generate(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -556,11 +575,14 @@ pub async fn generate(
         }
     }
 
+    // Check the model before charging: an unknown name comes back from Suno as "model error".
+    let model = suno_model(req.model.as_deref())
+        .ok_or((StatusCode::BAD_REQUEST, format!("Unknown model. Use one of: {}", SUNO_MODELS.join(", "))))?;
+
     // Try legacy credits first, then OutLayer balance ($0.12 = 12 cents)
     let (deduction, paid_from_balance) = deduct_credits_or_balance(&state, claims.user_id, CREDITS_PER_SONG).await?;
 
     let custom_mode = req.custom_mode.unwrap_or(false);
-    let model = req.model.clone().unwrap_or_else(|| "V5_5".to_string());
 
     let suno_body = if custom_mode {
         serde_json::json!({

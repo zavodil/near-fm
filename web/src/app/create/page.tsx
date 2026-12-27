@@ -30,12 +30,17 @@ import {
 type Step = "form" | "generating" | "choose" | "publish";
 
 const MODELS = [
-  { value: "V4", label: "Suno V4" },
+  { value: "V6_1", label: "Suno V6.1" },
+  { value: "V6_1_WILD", label: "Suno V6.1 Wild" },
+  { value: "V6", label: "Suno V6" },
+  { value: "V6_WILD", label: "Suno V6 Wild" },
+  { value: "V6_MINI", label: "Suno V6 Mini" },
   { value: "V5_5", label: "Suno V5.5" },
   { value: "V5", label: "Suno V5" },
+  { value: "V4_5PLUS", label: "Suno V4.5 Plus" },
+  { value: "V4_5ALL", label: "Suno V4.5 All" },
   { value: "V4_5", label: "Suno V4.5" },
-  { value: "V4_5_PLUS", label: "Suno V4.5 Plus" },
-  { value: "V4_5_ALL", label: "Suno V4.5 All" },
+  { value: "V4", label: "Suno V4" },
 ];
 
 export default function CreatePage() {
@@ -51,7 +56,7 @@ export default function CreatePage() {
   const [style, setStyle] = useState("");
   const [songTitle, setSongTitle] = useState("");
   const [instrumental, setInstrumental] = useState(false);
-  const [model, setModel] = useState("V5_5");
+  const [model, setModel] = useState("V6_1");
 
   // Generation state
   const [taskId, setTaskId] = useState("");
